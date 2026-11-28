@@ -2,11 +2,11 @@
 
 [中文](README.md)
 
-![ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange.svg)
+![ubuntu](https://img.shields.io/badge/Ubuntu-24.04-orange.svg)
 
 | PYTHON  | STATE |
 |---------|-------|
-| ![humble](https://img.shields.io/badge/ros-humble-blue.svg) | ![Pass](https://img.shields.io/badge/Pass-blue.svg) |
+| ![jazzy](https://img.shields.io/badge/ros-jazzy-blue.svg) | ![Pass](https://img.shields.io/badge/Pass-blue.svg) |
 
 > Note: If you encounter any issues during installation and usage, refer to Section 5.
 
@@ -15,7 +15,7 @@
 1) **Binary Installation** - [Reference link](https://moveit.ai/install-moveit2/binary/)
 
     ```bash
-    sudo apt install ros-humble-moveit*
+    sudo apt install ros-jazzy-moveit*
     ```
 
 2) **Source Compilation** - [Reference link](https://moveit.ai/install-moveit2/source/)
@@ -25,7 +25,7 @@
 After installing Moveit2, install the necessary dependencies:
 
 ```bash
-sudo apt-get install ros-humble-control* ros-humble-joint-trajectory-controller ros-humble-joint-state-* ros-humble-gripper-controllers ros-humble-trajectory-msgs
+sudo apt-get install ros-jazzy-control* ros-jazzy-joint-trajectory-controller ros-jazzy-joint-state-* ros-jazzy-gripper-controllers ros-jazzy-trajectory-msgs
 ```
 
 If your system locale is not set to English, configure it as follows:

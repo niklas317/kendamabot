@@ -2,177 +2,87 @@
 
 [EN](README(EN).md)
 
-![ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange.svg)
+![ubuntu](https://img.shields.io/badge/Ubuntu-24.04-orange.svg)
 
 |ROS |STATE|
 |---|---|
-|![ros](https://img.shields.io/badge/ROS-humble-blue.svg)|![Pass](https://img.shields.io/badge/Pass-blue.svg)|
+|![ros](https://img.shields.io/badge/ROS-jazzy-blue.svg)|![Pass](https://img.shields.io/badge/Pass-blue.svg)|
 
-## 1 gazebo仿真
+## 1 Gazebo仿真 (Gazebo Sim / Harmonic)
 
-### 0 环境配置
+ROS 2 Jazzy 不再支持 Gazebo Classic，仿真改用 Gazebo Sim (Harmonic)，通过 `ros_gz_sim` 和 `gz_ros2_control` 实现。
+
+### 1.0 环境配置
 
 ```bash
 sudo apt update
-sudo apt install gazebo ros-humble-gazebo-ros-pkgs ros-humble-gazebo-ros2-control ros-humble-ros2-control ros-humble-ros2-controllers
+sudo apt install ros-jazzy-ros-gz ros-jazzy-gz-ros2-control ros-jazzy-ros2-control ros-jazzy-ros2-controllers
 ```
 
-### 1.1 piper gazebo仿真(有夹爪)
-
-gazebo仿真运行
+### 1.1 piper Gazebo仿真（带夹爪）
 
 ```bash
 cd piper_ros
 source install/setup.bash
+ros2 launch piper_gazebo piper_gazebo.launch.py            # 可选: world:=<file.sdf>
 ```
 
-```bash
-ros2 launch piper_gazebo piper_gazebo.launch.py
-```
-
-### 1.2 piper gazebo仿真(无夹爪)
+### 1.2 piper Gazebo仿真（不带夹爪）
 
 ```bash
 ros2 launch piper_gazebo piper_no_gripper_gazebo.launch.py
 ```
 
-注：**若通过moveit控制时需要先启动gazebo，再启动moveit，并且使用piper_moveit.launch.py而不是demo.launch.py**
+**注意：** 若要用MoveIt控制，需先启动Gazebo，再启动MoveIt，并使用 `piper_moveit.launch.py` 而不是 `demo.launch.py`（其 `use_sim_time` 参数默认为 `true`）。
 
-## 2 mujoco仿真
+## 2 MuJoCo仿真
 
-### 2.1 mujoco210和mujoco-py的安装
+### 2.1 安装MuJoCo
 
-#### 2.1.1 安装mujoco
-
-1、[下载mujoco210](https://github.com/google-deepmind/mujoco/releases/download/2.1.0/mujoco210-linux-x86_64.tar.gz)
-
-2、解压
+脚本使用官方 `mujoco` Python 绑定（旧的 `mujoco-py` 不支持 Python 3.12）：
 
 ```bash
-mkdir ~/.mujoco
-cd (压缩包所在目录)
-tar -zxvf mujoco210-linux-x86_64.tar.gz -C ~/.mujoco
+pip install --user --break-system-packages mujoco
 ```
 
-3、添加环境变量
-
-```bash
-echo "export LD_LIBRARY_PATH=~/.mujoco/mujoco210/bin:\$LD_LIBRARY_PATH" >> ~/.bashrc
-source ~/.bashrc
-```
-
-4、测试
-
-```bash
-cd ~/.mujoco/mujoco210/bin
-./simulate ../model/humanoid.xml
-```
-
-#### 2.1.2 安装mujoco-py
-
-1、下载源码
-
-```bash
-git clone https://github.com/openai/mujoco-py.git
-```
-
-2、安装(这一部可以在conda环境中进行)
-
-```bash
-cd mujoco-py
-pip3 install -U 'mujoco-py<2.2,>=2.1'
-pip3 install -r requirements.txt
-pip3 install -r requirements.dev.txt
-python3 setup.py install
-sudo apt install libosmesa6-dev
-sudo apt install patchelf
-```
-
-3、添加环境变量
-
-```bash
-echo "export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/lib/nvidia" >> ~/.bashrc
-source ~/.bashrc
-```
-
-4、测试
-
-注：**有时会在导入mujoco_py报错，按照报错要求更新numpy、cmake等版本即可**
-
-python运行
-
-```python
-import mujoco_py
-import os
-mj_path = mujoco_py.utils.discover_mujoco()
-xml_path = os.path.join(mj_path, 'model', 'humanoid.xml')
-model = mujoco_py.load_model_from_path(xml_path)
-sim = mujoco_py.MjSim(model)
-print(sim.data.qpos)
-sim.step()
-print(sim.data.qpos)
-```
-
-### 2.2 piper mujoco仿真(有夹爪)
-
-mujoco仿真运行
+### 2.2 piper MuJoCo仿真（带夹爪）
 
 ```bash
 cd piper_ros
 source install/setup.bash
-```
-
-```bash
 ros2 run piper_mujoco piper_mujoco_ctrl.py
 ```
 
-注：**若出现不能控制mujoco机械臂，请重新启动mujoco**
-
-通过rviz_gui控制有夹爪机械臂(新终端运行)
-
-```bash
-cd piper_ros
-source install/setup.bash
-```
+默认跟随 `/joint_states`，例如使用rviz滑条控制：
 
 ```bash
 ros2 launch piper_description display_urdf.launch.py
 ```
 
-#### 2.3 piper mujoco仿真(无夹爪)
-
-mujoco仿真运行
-
-```bash
-cd piper_ros
-source install/setup.bash
-```
+### 2.3 piper MuJoCo仿真（不带夹爪）
 
 ```bash
 ros2 run piper_mujoco piper_no_gripper_mujoco_ctrl.py
-```
-
-通过rviz_gui控制无夹爪机械臂(新终端运行)
-
-```bash
-cd piper_ros
-source install/setup.bash
-```
-
-```bash
 ros2 launch piper_description display_no_gripper_urdf.launch.py
 ```
 
-注：**如果不能控制，请在运行rviz_gui后运行mujoco**
+### 2.4 作为真实驱动节点的替代（演练）
 
-#### 控制参数介绍
+MuJoCo节点可以模拟 `piper_ctrl_single_node` 的话题接口（命令 `joint_ctrl_single`，`velocity[6]` 为速度百分比；反馈 `joint_states_single`），从而在无硬件情况下测试工具（例如 `piper_step_response --sim`）：
 
-[有夹爪控制参数](../piper_description/mujoco_model/piper_description.xml)
+```bash
+ros2 run piper_mujoco piper_mujoco_ctrl.py --ros-args \
+    -p command_topic:=/joint_ctrl_single -p feedback_topic:=/joint_states_single
+```
 
-[无夹爪控制参数](../piper_description/mujoco_model/piper_no_gripper_description.xml)
+参数：`command_topic`（默认 `/joint_states`）、`feedback_topic`（默认为空=不发布）、`viewer`（默认 `true`）、`rate_hz`（默认 200）、`max_joint_speed`（100%速度时的 rad/s，仅为粗略模拟）、`gravity_compensation`（默认 `true`）、`initial_positions`。
 
-- damping="100 更改关节阻尼
+### 控制参数介绍
 
-- kp="10000" 更改关节控制增益
+[带夹爪版本的控制参数](../piper_description/mujoco_model/piper_description.xml)
 
-- forcerange="-100 100" 更改关节控制力矩
+[不带夹爪版本的控制参数](../piper_description/mujoco_model/piper_no_gripper_description.xml)
+
+- `damping="100"` 调整关节阻尼
+- `kp="10000"` 调整关节控制增益
+- `forcerange="-100 100"` 调整关节控制力矩范围

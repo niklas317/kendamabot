@@ -3,6 +3,7 @@
 # This file controls a single robotic arm node and handles the movement of the robotic arm with a gripper.
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool
 import time
@@ -17,6 +18,7 @@ from geometry_msgs.msg import Pose, PoseStamped
 from scipy.spatial.transform import Rotation as R  # For Euler angle to quaternion conversion
 from numpy import clip
 from builtin_interfaces.msg import Time
+from piper.joint_utils import mdeg_to_rad, rad_to_mdeg, validate_arm_command
 
 class PiperRosNode(Node):
     """ROS2 node for the robotic arm"""
@@ -168,12 +170,12 @@ class PiperRosNode(Node):
         new_time = max(self.piper.GetArmJointMsgs().time_stamp, self.piper.GetArmHighSpdInfoMsgs().time_stamp)
         # Here, you can set the joint positions to any value you want
         # The raw data obtained is in degrees multiplied by 1000. To convert to radians, divide by 1000, multiply by π/180, and limit to 5 decimal places
-        joint_0: float = (self.piper.GetArmJointMsgs().joint_state.joint_1 / 1000) * 0.017444
-        joint_1: float = (self.piper.GetArmJointMsgs().joint_state.joint_2 / 1000) * 0.017444
-        joint_2: float = (self.piper.GetArmJointMsgs().joint_state.joint_3 / 1000) * 0.017444
-        joint_3: float = (self.piper.GetArmJointMsgs().joint_state.joint_4 / 1000) * 0.017444
-        joint_4: float = (self.piper.GetArmJointMsgs().joint_state.joint_5 / 1000) * 0.017444
-        joint_5: float = (self.piper.GetArmJointMsgs().joint_state.joint_6 / 1000) * 0.017444
+        joint_0: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_1)
+        joint_1: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_2)
+        joint_2: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_3)
+        joint_3: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_4)
+        joint_4: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_5)
+        joint_5: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_6)
         joint_6: float = self.piper.GetArmGripperMsgs().gripper_state.grippers_angle / 1000000
         vel_0: float = self.piper.GetArmHighSpdInfoMsgs().motor_1.motor_speed / 1000
         vel_1: float = self.piper.GetArmHighSpdInfoMsgs().motor_2.motor_speed / 1000
@@ -202,12 +204,12 @@ class PiperRosNode(Node):
         # self.joint_states_ctrl.header.stamp = self.get_clock().now().to_msg()
         new_time = max(self.piper.GetArmJointCtrl().time_stamp, self.piper.GetArmGripperCtrl().time_stamp)
         self.joint_states_ctrl.header.stamp = self.float_to_ros_time(new_time)
-        joint_0: float = (self.piper.GetArmJointCtrl().joint_ctrl.joint_1/1000) * 0.017444
-        joint_1: float = (self.piper.GetArmJointCtrl().joint_ctrl.joint_2/1000) * 0.017444
-        joint_2: float = (self.piper.GetArmJointCtrl().joint_ctrl.joint_3/1000) * 0.017444
-        joint_3: float = (self.piper.GetArmJointCtrl().joint_ctrl.joint_4/1000) * 0.017444
-        joint_4: float = (self.piper.GetArmJointCtrl().joint_ctrl.joint_5/1000) * 0.017444
-        joint_5: float = (self.piper.GetArmJointCtrl().joint_ctrl.joint_6/1000) * 0.017444
+        joint_0: float = mdeg_to_rad(self.piper.GetArmJointCtrl().joint_ctrl.joint_1)
+        joint_1: float = mdeg_to_rad(self.piper.GetArmJointCtrl().joint_ctrl.joint_2)
+        joint_2: float = mdeg_to_rad(self.piper.GetArmJointCtrl().joint_ctrl.joint_3)
+        joint_3: float = mdeg_to_rad(self.piper.GetArmJointCtrl().joint_ctrl.joint_4)
+        joint_4: float = mdeg_to_rad(self.piper.GetArmJointCtrl().joint_ctrl.joint_5)
+        joint_5: float = mdeg_to_rad(self.piper.GetArmJointCtrl().joint_ctrl.joint_6)
         joint_6: float = self.piper.GetArmGripperCtrl().gripper_ctrl.grippers_angle/1000000
         self.joint_states_ctrl.position = [joint_0, joint_1, joint_2, joint_3, joint_4, joint_5, joint_6]  # Example values
         if any(abs(pos) > 3.5 for pos in self.joint_ctrl.position):
@@ -248,7 +250,7 @@ class PiperRosNode(Node):
         Args:
             pos_data (): The position data
         """
-        factor = 180 / 3.1415926
+        factor = 180 / math.pi
         self.get_logger().info(f"Received PosCmd:")
         self.get_logger().info(f"x: {pos_data.x}")
         self.get_logger().info(f"y: {pos_data.y}")
@@ -268,11 +270,8 @@ class PiperRosNode(Node):
         if(self.GetEnableFlag()):
             self.piper.MotionCtrl_2(0x01, 0x00, 50)
             self.piper.EndPoseCtrl(x, y, z, rx, ry, rz)
-            gripper = round(pos_data.gripper * 1000 * 1000)
-            if pos_data.gripper > 80000:
-                gripper = 80000
-            if pos_data.gripper < 0:
-                gripper = 0
+            # gripper stroke in 0.001 mm, clamp to [0, 80 mm]
+            gripper = int(clip(round(pos_data.gripper * 1000 * 1000), 0, 80000))
             if self.gripper_exist:
                 self.piper.GripperCtrl(abs(gripper), 1000, 0x01, 0)
 
@@ -282,18 +281,16 @@ class PiperRosNode(Node):
         Args:
             joint_data (): The joint data
         """
-        factor = 57324.840764  # 1000*180/3.14
-        # self.get_logger().info(f"Received Joint States:")
-
-        # 创建一个字典来存储关节名称与位置的映射
-        joint_positions = {}
+        # Reject incomplete / non-finite / out-of-limit commands instead of
+        # silently driving missing joints to 0 rad.
+        ok, result = validate_arm_command(joint_data.name, joint_data.position)
+        if not ok:
+            self.get_logger().error(f"Rejected joint command: {result}",
+                                    throttle_duration_sec=1.0)
+            return
+        joint_positions = {name: rad_to_mdeg(q) for name, q in result.items()}
         joint_6 = 0
 
-        # 遍历joint_data.name来映射位置
-        for idx, joint_name in enumerate(joint_data.name):
-            self.get_logger().info(f"{joint_name}: {joint_data.position[idx]}")
-            joint_positions[joint_name] = round(joint_data.position[idx] * factor)
-        
         # 获取第7个关节的位置
         if len(joint_data.position) >= 7:
             # self.get_logger().info(f"joint_7: {joint_data.position[6]}")
@@ -309,8 +306,8 @@ class PiperRosNode(Node):
             if not all_zeros:
                 lens = len(joint_data.velocity)
                 if lens == 7:
-                    vel_all = clip(round(joint_data.velocity[6]), 1, 100)
-                    self.get_logger().info(f"vel_all: {vel_all}")
+                    vel_all = int(clip(round(joint_data.velocity[6]), 1, 100))
+                    self.get_logger().debug(f"vel_all: {vel_all}")
                     self.piper.MotionCtrl_2(0x01, 0x01, vel_all)
                 else:
                     self.piper.MotionCtrl_2(0x01, 0x01, 100)
@@ -319,12 +316,12 @@ class PiperRosNode(Node):
 
             # 使用关节名称来动态控制关节
             self.piper.JointCtrl(
-                joint_positions.get('joint1', 0),
-                joint_positions.get('joint2', 0),
-                joint_positions.get('joint3', 0),
-                joint_positions.get('joint4', 0),
-                joint_positions.get('joint5', 0),
-                joint_positions.get('joint6', 0)
+                joint_positions['joint1'],
+                joint_positions['joint2'],
+                joint_positions['joint3'],
+                joint_positions['joint4'],
+                joint_positions['joint5'],
+                joint_positions['joint6']
             )
 
             # 夹爪控制
@@ -421,8 +418,11 @@ def main(args=None):
     piper_single_node = PiperRosNode()
     try:
         rclpy.spin(piper_single_node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except Exception:
+        if rclpy.ok():      # a real error, not a shutdown race
+            raise
     finally:
         piper_single_node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()

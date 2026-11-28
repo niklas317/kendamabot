@@ -3,6 +3,7 @@
 # This file controls a single robotic arm node and handles the movement of the robotic arm with a gripper.
 import rclpy
 from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool
 import time
@@ -14,6 +15,7 @@ from piper_sdk import C_PiperInterface
 from scipy.spatial.transform import Rotation as R  # For Euler angle to quaternion conversion
 from numpy import clip
 from builtin_interfaces.msg import Time
+from piper.joint_utils import mdeg_to_rad
 from array import array
 
 class PiperRosNode(Node):
@@ -74,12 +76,12 @@ class PiperRosNode(Node):
         new_time = max(self.piper.GetArmJointMsgs().time_stamp, self.piper.GetArmHighSpdInfoMsgs().time_stamp)
         # Here, you can set the joint positions to any value you want
         # The raw data obtained is in degrees multiplied by 1000. To convert to radians, divide by 1000, multiply by π/180, and limit to 5 decimal places
-        joint_1: float = (self.piper.GetArmJointMsgs().joint_state.joint_1 / 1000) * 0.017444
-        joint_2: float = (self.piper.GetArmJointMsgs().joint_state.joint_2 / 1000) * 0.017444
-        joint_3: float = (self.piper.GetArmJointMsgs().joint_state.joint_3 / 1000) * 0.017444
-        joint_4: float = (self.piper.GetArmJointMsgs().joint_state.joint_4 / 1000) * 0.017444
-        joint_5: float = (self.piper.GetArmJointMsgs().joint_state.joint_5 / 1000) * 0.017444
-        joint_6: float = (self.piper.GetArmJointMsgs().joint_state.joint_6 / 1000) * 0.017444
+        joint_1: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_1)
+        joint_2: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_2)
+        joint_3: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_3)
+        joint_4: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_4)
+        joint_5: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_5)
+        joint_6: float = mdeg_to_rad(self.piper.GetArmJointMsgs().joint_state.joint_6)
         
         vel_1: float = self.piper.GetArmHighSpdInfoMsgs().motor_1.motor_speed / 1000
         vel_2: float = self.piper.GetArmHighSpdInfoMsgs().motor_2.motor_speed / 1000
@@ -119,8 +121,11 @@ def main(args=None):
     piper_single_node = PiperRosNode()
     try:
         rclpy.spin(piper_single_node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except Exception:
+        if rclpy.ok():      # a real error, not a shutdown race
+            raise
     finally:
         piper_single_node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()

@@ -1,106 +1,90 @@
+"""Piper (with gripper) in Gazebo Sim (Harmonic) with gz_ros2_control (ROS 2 Jazzy)."""
 import os
+
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import ExecuteProcess, RegisterEventHandler
-from launch_ros.actions import Node
-from launch_ros.substitutions import FindPackageShare
-
+from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription,
+                            RegisterEventHandler, SetEnvironmentVariable)
 from launch.event_handlers import OnProcessExit
-
-import xacro
-
-import re
-def remove_comments(text):
-    pattern = r'<!--(.*?)-->'
-    return re.sub(pattern, '', text, flags=re.DOTALL)
-
-def generate_launch_description():
-    robot_name_in_model = 'piper'
-    package_name = 'piper_description'
-    urdf_name = "piper_description_gazebo.xacro"
-
-    pkg_share = FindPackageShare(package=package_name).find(package_name) 
-    urdf_model_path = os.path.join(pkg_share, f'urdf/{urdf_name}')
-
-    # Start Gazebo server
-    start_gazebo_cmd =  ExecuteProcess(
-        cmd=['gazebo', '--verbose','-s', 'libgazebo_ros_init.so', '-s', 'libgazebo_ros_factory.so'],
-        output='screen')
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import Command, EnvironmentVariable, LaunchConfiguration
+from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
-    # 因为 urdf文件中有一句 $(find mybot) 需要用xacro进行编译一下才行
-    xacro_file = urdf_model_path
-    doc = xacro.parse(open(xacro_file))
-    xacro.process_doc(doc)
-    params = {'robot_description': remove_comments(doc.toxml())}
+def generate_piper_gz_launch(urdf_name, controllers, with_gripper_mirror):
+    description_share = get_package_share_directory('piper_description')
+    xacro_file = os.path.join(description_share, 'urdf', urdf_name)
+    robot_description = ParameterValue(Command(['xacro ', xacro_file]), value_type=str)
 
-    # 启动了robot_state_publisher节点后，该节点会发布 robot_description 话题，话题内容是模型文件urdf的内容？
-    node_robot_state_publisher = Node(
+    world_arg = DeclareLaunchArgument(
+        'world', default_value='empty.sdf',
+        description='Gazebo Sim world (file name or path)')
+
+    # Let Gazebo resolve package:// / model:// URIs to the description share.
+    resource_path = SetEnvironmentVariable(
+        'GZ_SIM_RESOURCE_PATH',
+        [os.path.dirname(description_share), os.pathsep,
+         EnvironmentVariable('GZ_SIM_RESOURCE_PATH', default_value='')])
+
+    gz_sim = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(
+            get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py')),
+        launch_arguments={
+            'gz_args': ['-r -v 3 ', LaunchConfiguration('world')],
+            'on_exit_shutdown': 'true',
+        }.items())
+
+    robot_state_publisher = Node(
         package='robot_state_publisher',
         executable='robot_state_publisher',
-        parameters=[{'use_sim_time': True}, params, {"publish_frequency":15.0}],
-        output='screen'
-    )
+        output='screen',
+        parameters=[{'robot_description': robot_description,
+                     'use_sim_time': True,
+                     'publish_frequency': 15.0}])
 
-    # Launch the robot, 通过robot_description话题进行模型内容获取从而在gazebo中生成模型
-    spawn_entity_cmd = Node(
-        package='gazebo_ros', 
-        executable='spawn_entity.py',
-        arguments=['-entity', robot_name_in_model,  '-topic', 'robot_description'], output='screen')
+    spawn = Node(
+        package='ros_gz_sim',
+        executable='create',
+        output='screen',
+        arguments=['-topic', 'robot_description', '-name', 'piper', '-z', '0.0'])
 
-    # 关节状态发布器
-    load_joint_state_controller = ExecuteProcess(
-        cmd=['ros2', 'control', 'load_controller', '--set-state', 'active',
-             'joint_state_broadcaster'],
-        output='screen'
-    )
+    clock_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        output='screen',
+        arguments=['/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock'])
 
-    load_joint_trajectory_controller = ExecuteProcess(
-        cmd=['ros2', 'control', 'load_controller', '--set-state', 'active', 
-             'arm_controller'],
-        output='screen'
-        )
+    def spawner(name):
+        return Node(
+            package='controller_manager',
+            executable='spawner',
+            output='screen',
+            arguments=[name, '--controller-manager', '/controller_manager'],
+            parameters=[{'use_sim_time': True}])
 
-    load_gripper_trajectory_controller = ExecuteProcess(
-        cmd=['ros2', 'control', 'load_controller', '--set-state', 'active', 
-             'gripper_controller'],
-        output='screen'
-        )
-    
-    load_gripper8_trajectory_controller = ExecuteProcess(
-        cmd=['ros2', 'control', 'load_controller', '--set-state', 'active', 
-             'gripper8_controller'],
-        output='screen'
-        )
+    jsb = spawner('joint_state_broadcaster')
+    # Order: robot spawned -> joint_state_broadcaster -> trajectory controllers
+    after_spawn = RegisterEventHandler(OnProcessExit(target_action=spawn, on_exit=[jsb]))
+    after_jsb = RegisterEventHandler(OnProcessExit(
+        target_action=jsb, on_exit=[spawner(c) for c in controllers]))
 
-    close_evt1 =  RegisterEventHandler( 
-            event_handler=OnProcessExit(
-                target_action=spawn_entity_cmd,
-                on_exit=[load_joint_state_controller],
-            )
-    )
+    actions = [world_arg, resource_path, gz_sim, clock_bridge, robot_state_publisher,
+               spawn, after_spawn, after_jsb]
 
-    close_evt2 = RegisterEventHandler(
-            event_handler=OnProcessExit(
-                target_action=load_joint_state_controller,
-                on_exit=[load_joint_trajectory_controller, 
-                         load_gripper_trajectory_controller,
-                         load_gripper8_trajectory_controller],
-            )
-    )
+    if with_gripper_mirror:
+        # joint8 mirrors joint7 (the two gripper fingers)
+        actions.append(Node(
+            package='piper_gazebo',
+            executable='joint8_ctrl.py',
+            output='screen',
+            parameters=[{'use_sim_time': True}]))
 
-    node_gripper_mirror_controller = Node(
-        package='piper_gazebo',
-        executable='joint8_ctrl.py',
-        output='screen'
-    )
+    return LaunchDescription(actions)
 
-    ld = LaunchDescription()
 
-    ld.add_action(close_evt1)
-    ld.add_action(close_evt2)
-    ld.add_action(node_gripper_mirror_controller)
-    ld.add_action(start_gazebo_cmd)
-    ld.add_action(node_robot_state_publisher)
-    ld.add_action(spawn_entity_cmd)
-
-    return ld
+def generate_launch_description():
+    return generate_piper_gz_launch(
+        'piper_description_gazebo.xacro',
+        ['arm_controller', 'gripper_controller', 'gripper8_controller'],
+        with_gripper_mirror=True)

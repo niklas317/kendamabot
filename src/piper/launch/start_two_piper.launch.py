@@ -36,8 +36,8 @@ def generate_launch_description():
         description='Start rviz flag.'
     )
     
-    girpper_exist_arg = DeclareLaunchArgument(
-        'girpper_exist',
+    gripper_exist_arg = DeclareLaunchArgument(
+        'gripper_exist',
         default_value='true',
         description='gripper'
     )
@@ -59,7 +59,7 @@ def generate_launch_description():
             'can_port': LaunchConfiguration('can_left_port'),
             'auto_enable': LaunchConfiguration('auto_enable'),
             'rviz_ctrl_flag': LaunchConfiguration('rviz_ctrl_flag'),
-            'girpper_exist': LaunchConfiguration('girpper_exist'),
+            'gripper_exist': LaunchConfiguration('gripper_exist'),
             'gripper_val_mutiple': LaunchConfiguration('gripper_val_mutiple'),
         }],
         remappings=[
@@ -86,7 +86,7 @@ def generate_launch_description():
             'can_port': LaunchConfiguration('can_right_port'),
             'auto_enable': LaunchConfiguration('auto_enable'),
             'rviz_ctrl_flag': LaunchConfiguration('rviz_ctrl_flag'),
-            'girpper_exist': LaunchConfiguration('girpper_exist'),
+            'gripper_exist': LaunchConfiguration('gripper_exist'),
             'gripper_val_mutiple': LaunchConfiguration('gripper_val_mutiple'),
         }],
         remappings=[
@@ -110,7 +110,7 @@ def generate_launch_description():
         can_right_port_arg,
         auto_enable_arg,
         rviz_ctrl_flag_arg,
-        girpper_exist_arg,
+        gripper_exist_arg,
         gripper_val_mutiple_arg,
         piper_left_node,
         piper_right_node,

@@ -357,11 +357,5 @@
   <xacro:transmission_block tran_name="tran4" joint_name="joint4" motor_name="motor4"/>
   <xacro:transmission_block tran_name="tran5" joint_name="joint5" motor_name="motor5"/>
   <xacro:transmission_block tran_name="tran6" joint_name="joint6" motor_name="motor6"/>
-<!-- gazebo -->
-  <gazebo>
-    <plugin name="gazebo_ros2_control" filename="libgazebo_ros2_control.so">
-        <robotNamespace>/piper</robotNamespace>
-        <legacyModeNS>true</legacyModeNS>
-    </plugin>
-  </gazebo>
+<!-- Simulation (gz sim) uses piper_description*_gazebo.xacro -->
 </robot>

@@ -1,17 +1,17 @@
-# piper 机械臂ROS(humble)
+# piper 机械臂ROS (ROS 2 Jazzy)
 
-![ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange.svg)
+![ubuntu](https://img.shields.io/badge/Ubuntu-24.04-orange.svg)
 ![bash](https://img.shields.io/badge/bash-green.svg)
 
 [EN](README(EN).MD)
 
-python_version >= "3.10"
+python_version >= "3.12"
 
 Test:
 
 |PYTHON |STATE|
 |---|---|
-|![humble](https://img.shields.io/badge/ros-humble-blue.svg)|![Pass](https://img.shields.io/badge/Pass-blue.svg)|
+|![jazzy](https://img.shields.io/badge/ros-jazzy-blue.svg)|![Pass](https://img.shields.io/badge/Pass-blue.svg)|
 
 ```shell
 git clone https://github.com/agilexrobotics/piper_ros.git
@@ -19,7 +19,7 @@ git clone https://github.com/agilexrobotics/piper_ros.git
 
 ```shell
 cd piper_ros
-git checkout humble
+git checkout jazzy
 ```
 
 |说明 |文档|
@@ -44,22 +44,17 @@ S-V1.6-3固件版本以后的DH参数将j2和j3的坐标系偏移了2度
 
 ### 1.1 安装依赖
 
-注: python-can版本应高于4.3.1
+Ubuntu 24.04 的系统Python受PEP 668保护，优先使用apt安装，pip仅用于apt中没有的包：
 
 ```shell
-pip3 install python-can
-pip3 install scipy
+sudo apt install python3-can python3-scipy can-utils ethtool \
+    ros-jazzy-ros2-control ros-jazzy-ros2-controllers ros-jazzy-controller-manager \
+    ros-jazzy-moveit ros-jazzy-ros-gz ros-jazzy-gz-ros2-control \
+    ros-jazzy-joint-state-publisher-gui ros-jazzy-rosbag2-storage-mcap
+pip install --user --break-system-packages -r requirements.txt   # piper_sdk, mujoco
 ```
 
-```shell
-pip3 install piper_sdk
-```
-
-```shell
-sudo apt install ros-$ROS_DISTRO-ros2-control
-sudo apt install ros-$ROS_DISTRO-ros2-controllers
-sudo apt install ros-$ROS_DISTRO-controller-manager
-```
+也可以使用rosdep安装apt部分：`rosdep install --from-paths src -iy`
 
 ## 2 使用can模块
 
@@ -206,6 +201,14 @@ USB_PORTS["3-1.1:1.0"]="can_right:1000000"
 执行`ifconfig`查看是不是有`can_left`和`can_right`
 
 ## 3 运行节点
+
+> **警告：** `start_single_piper.launch.py` 和 `start_single_piper_rviz.launch.py` 将驱动的控制输入
+> `joint_ctrl_single` 重映射到 `/joint_states`，**任何发布 `/joint_states` 的节点**（rviz滑条、
+> joint_state_publisher、ros2_control）**都会让真实机械臂运动**。驱动会拒绝缺少关节或超出URDF限位的命令，
+> 但无法防止有效但非预期的命令。
+
+真实机械臂的阶跃响应测试见 [docs/step_response_procedure.md](docs/step_response_procedure.md)。
+
 
 编译
 

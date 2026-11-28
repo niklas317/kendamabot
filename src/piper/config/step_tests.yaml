@@ -1,0 +1,44 @@
+# Step-response test matrix for `ros2 run piper piper_step_response`.
+# See docs/step_response_procedure.md before running this on the real arm.
+#
+# All angles in DEGREES in this file (converted internally). Every target
+# base_pose[j] +/- amplitude is checked against the URDF limits minus
+# safety.limit_margin_deg before anything moves.
+
+step_test:
+  # !!! VERIFY IN RVIZ BEFORE THE FIRST REAL RUN (self collision, table clearance) !!!
+  # Order: joint1 .. joint6
+  base_pose_deg: [0.0, 45.0, -45.0, 0.0, 30.0, 0.0]
+  # Pose to return to at the end (slow move, asks for confirmation).
+  rest_pose_deg: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  # Tested one at a time, in this order (least to most gravity/inertia risk).
+  joints: [joint6]
+  # Inner loop, ascending. Each step goes base -> base +/- A -> base.
+  amplitudes_deg: [2.0, 5.0]
+  # One operator-confirmed group per (joint, speed). MotionCtrl_2 speed rate %.
+  speeds_pct: [10, 30]
+  directions: [1, -1]
+  repeats: 2
+  hold_s: 3.0          # time at each target before the next edge
+  pre_wait_s: 1.0      # settle time at base before the first step of a group
+
+  command_rate_hz: 50  # rate at which the current target is streamed
+  slow_speed_pct: 10   # speed for move-to-base / move-to-rest
+
+safety:
+  limit_margin_deg: 10.0       # keep targets this far inside the URDF limits
+  base_tolerance_deg: 2.0      # current pose must be this close to base_pose to start
+  feedback_timeout_s: 0.1      # abort if no feedback for this long
+  tracking_margin_deg: 3.0     # moving joint: |q - target| <= |step| + margin
+  other_joint_drift_deg: 2.0   # non-moving joints: |q - target| <= drift
+  settle_tolerance_deg: 1.0    # all joints within this of target at end of hold
+  # |effort| [Nm] abort threshold per joint (joint1..6). Conservative guesses;
+  # tune from the peak efforts printed after the first low-amplitude runs.
+  max_effort_nm: [6.0, 12.0, 12.0, 4.0, 4.0, 3.0]
+  abort_speed_pct: 10          # speed used to hold position after an abort
+  abort_hold_s: 2.0            # keep streaming the hold command this long after an abort
+
+  # Hard caps: the tool refuses configs beyond these (also capped in code).
+  max_amplitude_deg: 20.0
+  max_speed_pct: 100

@@ -1,16 +1,16 @@
-# AgileX Robotic Arm (humble)
+# AgileX Robotic Arm (ROS 2 Jazzy)
 
 [CN](README.MD)
 
-![ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange.svg)
+![ubuntu](https://img.shields.io/badge/Ubuntu-24.04-orange.svg)
 
-python_version >= "3.10"
+python_version >= "3.12"
 
 Test:
 
 |PYTHON |STATE|
 |---|---|
-|![humble](https://img.shields.io/badge/ros-humble-blue.svg)|![Pass](https://img.shields.io/badge/Pass-blue.svg)|
+|![jazzy](https://img.shields.io/badge/ros-jazzy-blue.svg)|![Pass](https://img.shields.io/badge/Pass-blue.svg)|
 
 ## 0 Note the URDF version
 
@@ -29,20 +29,18 @@ The default URDF is now the latter
 
 ### 1.1 Install dependencies
 
-```shell
-pip3 install python-can
-pip3 install scipy
-```
+Ubuntu 24.04 marks the system Python as externally managed (PEP 668). Install
+everything you can from apt, and use pip only for the packages apt doesn't have:
 
 ```shell
-pip3 install piper_sdk
+sudo apt install python3-can python3-scipy can-utils ethtool \
+    ros-jazzy-ros2-control ros-jazzy-ros2-controllers ros-jazzy-controller-manager \
+    ros-jazzy-moveit ros-jazzy-ros-gz ros-jazzy-gz-ros2-control \
+    ros-jazzy-joint-state-publisher-gui ros-jazzy-rosbag2-storage-mcap
+pip install --user --break-system-packages -r requirements.txt   # piper_sdk, mujoco
 ```
 
-```shell
-sudo apt install ros-$ROS_DISTRO-ros2-control
-sudo apt install ros-$ROS_DISTRO-ros2-controllers
-sudo apt install ros-$ROS_DISTRO-controller-manager
-```
+Or let rosdep resolve the apt part: `rosdep install --from-paths src -iy`.
 
 ## 2 Use CAN Module
 
@@ -191,6 +189,13 @@ bash can_muti_activate.sh
 Run `ifconfig` to check if `can_left` and `can_right` are present.
 
 ## 3 Start the Node
+
+> **Warning:** `start_single_piper.launch.py` and `start_single_piper_rviz.launch.py` remap the
+> driver's command input `joint_ctrl_single` to `/joint_states`. **Anything that publishes
+> `/joint_states`** (RViz sliders, joint_state_publisher, ros2_control) **moves the real arm.**
+> The driver rejects commands that are missing a joint or are outside the URDF limits. It does
+> not protect against a valid but unintended command.
+
 
 ```shell
 cd piper_ros
@@ -398,6 +403,17 @@ int32 mode2
   This indicates that the robotic arm is not connected to the CAN module. Unplug and re-plug the USB, restart the robotic arm, reactivate the CAN module, and then try restarting the node.
 
 - If automatic enabling is turned on and enabling is not successful within 5 seconds, the program will automatically exit.
+
+## Step-response tests on the real arm
+
+`piper_step_response` and `piper_step_analyze` record and analyse joint step responses, with a
+safety watchdog. Read [docs/step_response_procedure.md](docs/step_response_procedure.md) before using them.
+
+```shell
+ros2 launch piper start_single_piper_step_test.launch.py can_port:=can0
+ros2 run piper piper_step_response --firmware <version>          # second terminal
+ros2 run piper piper_step_analyze ~/piper_step_data/<run>
+```
 
 ## MoveIt Planner and Simulation Environment
 

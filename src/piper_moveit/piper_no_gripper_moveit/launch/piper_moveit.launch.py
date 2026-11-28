@@ -18,6 +18,8 @@ def generate_launch_description():
     moveit_config = MoveItConfigsBuilder("piper", package_name="piper_no_gripper_moveit").to_moveit_configs()
 
     ld = LaunchDescription()
+    # true when running against Gazebo (piper_gazebo), false for the real robot / mock hw
+    ld.add_action(DeclareBooleanLaunchArg("use_sim_time", default_value=True))
 
     # 启动move_group
     my_generate_move_group_launch(ld, moveit_config)
@@ -69,7 +71,7 @@ def my_generate_move_group_launch(ld, moveit_config):
         moveit_config.to_dict(),
         move_group_configuration,
     ]
-    move_group_params.append({"use_sim_time": True})
+    move_group_params.append({"use_sim_time": LaunchConfiguration("use_sim_time")})
 
     add_debuggable_node(
         ld,
@@ -99,7 +101,7 @@ def my_generate_moveit_rviz_launch(ld, moveit_config):
         moveit_config.planning_pipelines,
         moveit_config.robot_description_kinematics,
     ]
-    rviz_parameters.append({"use_sim_time": True})
+    rviz_parameters.append({"use_sim_time": LaunchConfiguration("use_sim_time")})
 
     add_debuggable_node(
         ld,

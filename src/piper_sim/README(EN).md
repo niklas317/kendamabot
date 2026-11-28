@@ -2,33 +2,38 @@
 
 [中文](README.md)
 
-![ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange.svg)
+![ubuntu](https://img.shields.io/badge/Ubuntu-24.04-orange.svg)
 
 |ROS |STATE|
 |---|---|
-|![ros](https://img.shields.io/badge/ROS-humble-blue.svg)|![Pass](https://img.shields.io/badge/Pass-blue.svg)|
+|![ros](https://img.shields.io/badge/ROS-jazzy-blue.svg)|![Pass](https://img.shields.io/badge/Pass-blue.svg)|
 
-## 1 Gazebo Simulation
+## 1 Gazebo Simulation (Gazebo Sim / Harmonic)
 
-### 0 Environment Setup
+Gazebo Classic does not exist on ROS 2 Jazzy. The simulation uses Gazebo Sim (Harmonic) via `ros_gz_sim` and `gz_ros2_control`.
+
+### 1.0 Environment Setup
 
 ```bash
 sudo apt update
-sudo apt install gazebo ros-humble-gazebo-ros-pkgs ros-humble-gazebo-ros2-control ros-humble-ros2-control ros-humble-ros2-controllers
+sudo apt install ros-jazzy-ros-gz ros-jazzy-gz-ros2-control ros-jazzy-ros2-control ros-jazzy-ros2-controllers
 ```
 
 ### 1.1 Piper Gazebo Simulation (With Gripper)
 
-Run the Gazebo simulation:
-
 ```bash
 cd piper_ros
 source install/setup.bash
+ros2 launch piper_gazebo piper_gazebo.launch.py            # optional: world:=<file.sdf>
 ```
 
-```bash
-ros2 launch piper_gazebo piper_gazebo.launch.py
-```
+The launch file:
+
+- starts `gz sim` with `empty.sdf`
+- spawns the robot from `robot_description`
+- bridges `/clock`
+- spawns `joint_state_broadcaster`, `arm_controller`, `gripper_controller` and `gripper8_controller`
+- runs `joint8_ctrl.py`, which mirrors joint7 onto joint8
 
 ### 1.2 Piper Gazebo Simulation (Without Gripper)
 
@@ -36,134 +41,64 @@ ros2 launch piper_gazebo piper_gazebo.launch.py
 ros2 launch piper_gazebo piper_no_gripper_gazebo.launch.py
 ```
 
-**Note:** If controlling via MoveIt, you must start Gazebo first, then MoveIt. Also, use `piper_moveit.launch.py` instead of `demo.launch.py`.
+**Note:** To control the simulated arm with MoveIt, start Gazebo first, then MoveIt with `piper_moveit.launch.py` (not `demo.launch.py`). Its `use_sim_time` argument defaults to `true`.
 
-## 2 Mujoco Simulation
+## 2 MuJoCo Simulation
 
-### 2.1 Installing Mujoco 2.1.0 and mujoco-py
+### 2.1 Install MuJoCo
 
-#### 2.1.1 Install Mujoco
+The scripts use the official `mujoco` Python bindings. The old `mujoco-py` does not work with Python 3.12.
 
-1. [Download Mujoco 2.1.0](https://github.com/google-deepmind/mujoco/releases/download/2.1.0/mujoco210-linux-x86_64.tar.gz)
+```bash
+pip install --user --break-system-packages mujoco
+```
 
-2. Extract the files:
-
-    ```bash
-    mkdir ~/.mujoco
-    cd (directory where the tar file is located)
-    tar -zxvf mujoco210-linux-x86_64.tar.gz -C ~/.mujoco
-    ```
-
-3. Add environment variables:
-
-    ```bash
-    echo "export LD_LIBRARY_PATH=~/.mujoco/mujoco210/bin:\$LD_LIBRARY_PATH" >> ~/.bashrc
-    source ~/.bashrc
-    ```
-
-4. Test the installation:
-
-    ```bash
-    cd ~/.mujoco/mujoco210/bin
-    ./simulate ../model/humanoid.xml
-    ```
-
-#### 2.1.2 Install mujoco-py
-
-1. Clone the source code:
-
-    ```bash
-    git clone https://github.com/openai/mujoco-py.git
-    ```
-
-2. Install (this step can be performed in a conda environment):
-
-    ```bash
-    cd ~/mujoco-py
-    pip3 install -U 'mujoco-py<2.2,>=2.1'
-    pip3 install -r requirements.txt
-    pip3 install -r requirements.dev.txt
-    python3 setup.py install
-    sudo apt install libosmesa6-dev
-    sudo apt install patchelf
-    ```
-
-3. Add environment variables:
-
-    ```bash
-    echo "export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/lib/nvidia" >> ~/.bashrc
-    source ~/.bashrc
-    ```
-
-4. Test the installation:
-
-    **Note:** If you encounter an error when importing `mujoco_py`, update `numpy`, `cmake`, or any other dependencies as instructed by the error message.
-
-    Run the following Python script:
-
-    ```python
-    import mujoco_py
-    import os
-    mj_path = mujoco_py.utils.discover_mujoco()
-    xml_path = os.path.join(mj_path, 'model', 'humanoid.xml')
-    model = mujoco_py.load_model_from_path(xml_path)
-    sim = mujoco_py.MjSim(model)
-    print(sim.data.qpos)
-    sim.step()
-    print(sim.data.qpos)
-    ```
-
-### 2.2 Piper Mujoco Simulation (With Gripper)
-
-Run the Mujoco simulation:
+### 2.2 Piper MuJoCo Simulation (With Gripper)
 
 ```bash
 cd piper_ros
 source install/setup.bash
-```
-
-```bash
 ros2 run piper_mujoco piper_mujoco_ctrl.py
 ```
 
-**Note:** If you are unable to control the Mujoco robot arm, restart Mujoco.
-
-To control the robot arm with the `rviz_gui` (run in a new terminal):
-
-```bash
-cd piper_ros
-source install/setup.bash
-```
+By default the arm follows `/joint_states`, for example from the RViz sliders:
 
 ```bash
 ros2 launch piper_description display_urdf.launch.py
 ```
 
-### 2.3 Piper Mujoco Simulation (Without Gripper)
-
-Run the Mujoco simulation:
-
-```bash
-cd piper_ros
-source install/setup.bash
-```
+### 2.3 Piper MuJoCo Simulation (Without Gripper)
 
 ```bash
 ros2 run piper_mujoco piper_no_gripper_mujoco_ctrl.py
-```
-
-To control the robot arm with `rviz_gui` (run in a new terminal):
-
-```bash
-cd piper_ros
-source install/setup.bash
-```
-
-```bash
 ros2 launch piper_description display_no_gripper_urdf.launch.py
 ```
 
-**Note:** If you cannot control the robot arm, run Mujoco after launching `rviz_gui`.
+### 2.4 Stand-in for the real driver (dry runs)
+
+The node can mimic `piper_ctrl_single_node`'s topic interface. In this mode:
+
+- commands arrive on `joint_ctrl_single`, with `velocity[6]` as the speed %
+- feedback is published on `joint_states_single`
+
+Tools written against the driver, such as `piper_step_response --sim`, can then be tested without hardware:
+
+```bash
+ros2 run piper_mujoco piper_mujoco_ctrl.py --ros-args \
+    -p command_topic:=/joint_ctrl_single -p feedback_topic:=/joint_states_single
+```
+
+Parameters:
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `command_topic` | `/joint_states` | topic the arm follows |
+| `feedback_topic` | `''` | publish joint feedback here (`''` = off) |
+| `viewer` | `true` | open the MuJoCo viewer (`false` = headless) |
+| `rate_hz` | `200` | control and feedback rate |
+| `max_joint_speed` | `3.0` | rad/s at 100% speed. A rough emulation of the arm's speed rate, **not** an identified model |
+| `gravity_compensation` | `true` | cancel gravity like the real joint controllers |
+| `initial_positions` | `[0]*6` | start pose (rad) |
 
 ### Control Parameter Introduction
 
@@ -171,6 +106,6 @@ ros2 launch piper_description display_no_gripper_urdf.launch.py
 
 [Control parameters for the non-gripper version](../piper_description/mujoco_model/piper_no_gripper_description.xml)
 
-- `damping="100"` → Adjust joint damping
-- `kp="10000"` → Adjust joint control gain
-- `forcerange="-100 100"` → Adjust joint control torque range
+- `damping="100"` adjusts joint damping
+- `kp="10000"` adjusts the joint control gain
+- `forcerange="-100 100"` adjusts the joint control torque range

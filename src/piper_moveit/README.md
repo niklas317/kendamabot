@@ -2,11 +2,11 @@
 
 [EN](README(EN).md)
 
-![ubuntu](https://img.shields.io/badge/Ubuntu-22.04-orange.svg)
+![ubuntu](https://img.shields.io/badge/Ubuntu-24.04-orange.svg)
 
 |PYTHON |STATE|
 |---|---|
-|![humble](https://img.shields.io/badge/ros-humble-blue.svg)|![Pass](https://img.shields.io/badge/Pass-blue.svg)|
+|![jazzy](https://img.shields.io/badge/ros-jazzy-blue.svg)|![Pass](https://img.shields.io/badge/Pass-blue.svg)|
 
 > 注：安装使用过程中出现问题可查看第5部分
 
@@ -15,7 +15,7 @@
 1）二进制安装，[参考链接](https://moveit.ai/install-moveit2/binary/)
 
 ```bash
-sudo apt install ros-humble-moveit*
+sudo apt install ros-jazzy-moveit*
 ```
 
 2）源码编译方法，[参考链接](https://moveit.ai/install-moveit2/source/)
@@ -25,7 +25,7 @@ sudo apt install ros-humble-moveit*
 安装完Moveit2之后，需要安装一些依赖
 
 ```bash
-sudo apt-get install ros-humble-control* ros-humble-joint-trajectory-controller ros-humble-joint-state-* ros-humble-gripper-controllers ros-humble-trajectory-msgs
+sudo apt-get install ros-jazzy-control* ros-jazzy-joint-trajectory-controller ros-jazzy-joint-state-* ros-jazzy-gripper-controllers ros-jazzy-trajectory-msgs
 ```
 
 若系统语言区域设置不为英文区域，须设置

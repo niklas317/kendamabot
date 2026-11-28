@@ -537,9 +537,9 @@
       <material>Gazebo/Orange</material>
   </gazebo> -->
 
-  <ros2_control name="GazeboSystem" type="system">
+  <ros2_control name="GazeboSimSystem" type="system">
       <hardware>
-          <plugin>gazebo_ros2_control/GazeboSystem</plugin>
+          <plugin>gz_ros2_control/GazeboSimSystem</plugin>
       </hardware>
       <joint name="joint1">
           <command_interface name="position">
@@ -625,7 +625,7 @@
 
 <!-- gazebo -->
   <gazebo>
-    <plugin name="gazebo_ros2_control" filename="libgazebo_ros2_control.so">
+    <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
         <parameters> $(find piper_gazebo)/config/ros2_controllers.yaml </parameters>
         <robot_param_node>robot_state_publisher</robot_param_node>
     </plugin>

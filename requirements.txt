@@ -1,2 +1,4 @@
-mujoco-py==2.1.2.14
-python_version >= "3.10"
+# pip packages not available via apt/rosdep on Ubuntu 24.04 (ROS 2 Jazzy)
+# pip install --user --break-system-packages -r requirements.txt
+piper_sdk>=0.6
+mujoco>=3.1

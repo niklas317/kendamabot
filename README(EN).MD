@@ -409,6 +409,15 @@ int32 mode2
 `piper_step_response` and `piper_step_analyze` record and analyse joint step responses, with a
 safety watchdog. Read [docs/step_response_procedure.md](docs/step_response_procedure.md) before using them.
 
+With the RViz panel (simulation and real robot, switchable). The script cleans the environment
+(snap/VS Code variables, a broken `CYCLONEDDS_URI`) and sources the workspace:
+
+```shell
+./launch_step_panel.sh            # or: ros2 launch piper_rviz_plugins step_panel.launch.py
+```
+
+Or from the command line:
+
 ```shell
 ros2 launch piper start_single_piper_step_test.launch.py can_port:=can0
 ros2 run piper piper_step_response --firmware <version>          # second terminal

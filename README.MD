@@ -207,7 +207,8 @@ USB_PORTS["3-1.1:1.0"]="can_right:1000000"
 > joint_state_publisher、ros2_control）**都会让真实机械臂运动**。驱动会拒绝缺少关节或超出URDF限位的命令，
 > 但无法防止有效但非预期的命令。
 
-真实机械臂的阶跃响应测试见 [docs/step_response_procedure.md](docs/step_response_procedure.md)。
+真实机械臂的阶跃响应测试见 [docs/step_response_procedure.md](docs/step_response_procedure.md)，
+可通过RViz面板在仿真与真实机械臂之间切换运行：`./launch_step_panel.sh`（或 `ros2 launch piper_rviz_plugins step_panel.launch.py`）。
 
 
 编译

@@ -6,6 +6,27 @@ step changes of the **position setpoint**: `JointCtrl` with a
 internal trajectory/speed limiting, so it describes "what the arm does
 when you send it a new joint target". It is not a raw motor plant model.
 
+## Quick start: RViz panel
+
+```bash
+./launch_step_panel.sh            # nvidia_prime:=false qt_font_dpi:=96 on other machines
+```
+
+The script removes environment variables leaked by snap packages (they crash RViz when it is started from VS Code's terminal), unsets a `CYCLONEDDS_URI` that points to a missing file, sources ROS and the workspace, and reports the CAN state.
+
+The **Step Response** panel is a front end for `piper_step_server`, which uses the same runner and watchdog as the CLI:
+
+1. Choose **Simulation** or **Real robot**. Switching stops the current backend; REAL asks for confirmation.
+2. Press **Connect**. The server starts the backend for that mode: MuJoCo in sim, or `start_single_piper_step_test.launch.py` on the real arm. If the right one is already running, it attaches to it instead. It refuses if the wrong kind of node is publishing on the topics: the real driver while in SIM mode, or anything except the real driver while in REAL mode. On the real arm, the CAN interface must already be up.
+3. Pick a config, use **Dry run** to check it, and enter the firmware version (REAL only).
+4. Press **Start**. Confirmations ("enable?", "move to base?", "start group?") appear as a yellow box with Yes/Go and No/Stop buttons. **STOP (hold position)** aborts at any time.
+5. The live plot shows commanded vs. measured position of the tested joint, and the 3D view shows the measured pose. The robot model is fed from `/piper_step/joint_states`, never from `/joint_states`.
+6. **Disable motors...** (REAL only) asks for confirmation first. The arm goes limp.
+
+Backend output is written to `~/piper_step_data/logs/backend_<mode>.log`. Runs land in `~/piper_step_data/<timestamp>[_sim]/`, the same layout as the CLI.
+
+## CLI tools
+
 Tools (package `piper`):
 
 | What | Command |

@@ -29,6 +29,7 @@ setup(
             'piper_read_slave_joint = piper.piper_read_slave_joint:main',
             'piper_step_response = piper.step_response:main',
             'piper_step_analyze = piper.step_analyze:main',
+            'piper_step_server = piper.step_server:main',
         ],
     },
 )

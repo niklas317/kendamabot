@@ -158,21 +158,24 @@ def check_status(status):
 
 
 # --------------------------------------------------------------------------
-# ROS node
+# ROS side: command streaming + watchdog, attached to an existing rclpy node
 # --------------------------------------------------------------------------
 class StepResponseNode:
-    def __init__(self, test, safety, sim):
-        import rclpy
-        from rclpy.node import Node
+    """Command streaming and watchdog for one run.
+
+    Attaches its publishers/subscriptions to an existing rclpy node so it can
+    be used from the CLI and from piper_step_server. Call close() afterwards.
+    """
+
+    def __init__(self, node, test, safety, sim):
         from sensor_msgs.msg import JointState
         from std_msgs.msg import String
 
-        self.rclpy = rclpy
         self.JointState = JointState
         self.String = String
         self.test, self.safety, self.sim = test, safety, sim
-        self.node = Node('piper_step_response')
-        self.log = self.node.get_logger()
+        self.node = node
+        self.log = node.get_logger()
 
         self.lock = threading.Lock()
         self.q = None                 # latest measured position dict
@@ -193,13 +196,26 @@ class StepResponseNode:
         self.drift_tol = math.radians(float(safety['other_joint_drift_deg']))
         self.max_effort = [float(e) for e in safety['max_effort_nm']]
 
-        self.cmd_pub = self.node.create_publisher(JointState, 'joint_ctrl_single', 10)
-        self.event_pub = self.node.create_publisher(String, 'step_response/events', 10)
-        self.node.create_subscription(JointState, 'joint_states_single', self._on_feedback, 10)
+        self._pubs = [node.create_publisher(JointState, 'joint_ctrl_single', 10),
+                      node.create_publisher(String, 'step_response/events', 10)]
+        self.cmd_pub, self.event_pub = self._pubs
+        self._subs = [node.create_subscription(JointState, 'joint_states_single',
+                                               self._on_feedback, 10)]
         if not sim:
             from piper_msgs.msg import PiperStatusMsg
-            self.node.create_subscription(PiperStatusMsg, 'arm_status', self._on_status, 10)
-        self.node.create_timer(1.0 / float(test['command_rate_hz']), self._on_cmd_timer)
+            self._subs.append(node.create_subscription(PiperStatusMsg, 'arm_status',
+                                                       self._on_status, 10))
+        self._timer = node.create_timer(1.0 / float(test['command_rate_hz']),
+                                        self._on_cmd_timer)
+
+    def close(self):
+        with self.lock:
+            self.streaming = False
+        self.node.destroy_timer(self._timer)
+        for s in self._subs:
+            self.node.destroy_subscription(s)
+        for p in self._pubs:
+            self.node.destroy_publisher(p)
 
     # ---------------- callbacks -----------------
     def _on_feedback(self, msg):
@@ -244,11 +260,8 @@ class StepResponseNode:
         with self.lock:
             if not self.streaming or self.target is None:
                 return
-            if (not self.aborted and self.last_fb is not None and
-                    time.monotonic() - self.last_fb > float(self.safety['feedback_timeout_s'])):
-                stale = True
-            else:
-                stale = False
+            stale = (not self.aborted and self.last_fb is not None and
+                     time.monotonic() - self.last_fb > float(self.safety['feedback_timeout_s']))
         if stale:
             timeout_ms = 1000 * float(self.safety['feedback_timeout_s'])
             self.abort(f'feedback stale (> {timeout_ms:.0f} ms)')
@@ -365,23 +378,39 @@ class StepResponseNode:
         return False
 
 
-def confirm(prompt, assume_yes):
-    if assume_yes:
-        print(f'{prompt} [auto-yes]')
-        return True
-    try:
-        return input(f'{prompt} Type "yes" to continue: ').strip().lower() == 'yes'
-    except EOFError:
-        return False
+# --------------------------------------------------------------------------
+# Operator interaction (console here, ROS/RViz panel in step_server.py)
+# --------------------------------------------------------------------------
+class ConsoleUI:
+    """Operator interaction on the terminal."""
 
+    def __init__(self, assume_yes=False):
+        self.assume_yes = assume_yes
 
-def press_enter(prompt, assume_yes):
-    if assume_yes:
-        return True
-    try:
-        return input(f'{prompt} [Enter = go, anything else = stop] ').strip() == ''
-    except EOFError:
-        return False
+    def confirm(self, prompt, allow_auto=True):
+        """Safety question; needs a typed "yes"."""
+        if self.assume_yes and allow_auto:
+            print(f'{prompt} [auto-yes]')
+            return True
+        try:
+            return input(f'{prompt} Type "yes" to continue: ').strip().lower() == 'yes'
+        except EOFError:
+            return False
+
+    def proceed(self, prompt):
+        """Go / no-go before a group."""
+        if self.assume_yes:
+            return True
+        try:
+            return input(f'{prompt} [Enter = go, anything else = stop] ').strip() == ''
+        except EOFError:
+            return False
+
+    def say(self, msg, error=False):
+        print(msg, file=sys.stderr if error else sys.stdout)
+
+    def progress(self, **kw):
+        pass
 
 
 def git_rev():
@@ -404,18 +433,182 @@ def sdk_version():
         return 'unknown'
 
 
-def print_schedule(base, rest, groups, test):
-    print('\nBase pose [deg]: ' + ', '.join(f'{math.degrees(base[j]):.1f}' for j in ARM_JOINTS))
-    print('Rest pose [deg]: ' + ', '.join(f'{math.degrees(rest[j]):.1f}' for j in ARM_JOINTS))
+def format_schedule(base, rest, groups, test):
+    lines = ['Base pose [deg]: ' + ', '.join(f'{math.degrees(base[j]):.1f}' for j in ARM_JOINTS),
+             'Rest pose [deg]: ' + ', '.join(f'{math.degrees(rest[j]):.1f}' for j in ARM_JOINTS)]
     for gi, g in enumerate(groups):
-        print(f'Group {gi}: {g["joint"]} @ {g["speed_pct"]}%  ({len(g["steps"])} steps)')
+        lines.append(f'Group {gi}: {g["joint"]} @ {g["speed_pct"]}%  ({len(g["steps"])} steps)')
         for s in g['steps']:
             sign = '+' if s['direction'] > 0 else '-'
-            print(f'   {sign}{math.degrees(s["amplitude"]):5.1f} deg  '
-                  f'rep {s["rep"]}  -> {g["joint"]} = '
-                  f'{math.degrees(s["out_target"][g["joint"]]):7.2f} deg')
-    print(f'Estimated duration: {schedule_duration(test, groups) / 60:.1f} min '
-          f'(+ operator confirmations)\n')
+            lines.append(f'   {sign}{math.degrees(s["amplitude"]):5.1f} deg  '
+                         f'rep {s["rep"]}  -> {g["joint"]} = '
+                         f'{math.degrees(s["out_target"][g["joint"]]):7.2f} deg')
+    lines.append(f'Estimated duration: {schedule_duration(test, groups) / 60:.1f} min '
+                 f'(+ operator confirmations)')
+    return '\n'.join(lines)
+
+
+def default_out_dir(sim):
+    return os.path.expanduser(os.path.join(
+        '~/piper_step_data',
+        datetime.datetime.now().strftime('%Y%m%d_%H%M%S') + ('_sim' if sim else '')))
+
+
+def run_sequence(srn, base, rest, groups, opts, ui):
+    """Execute one run. Returns an exit code (0 ok, 1 declined, 3 not ready, 4 aborted).
+
+    opts: namespace with sim, record, out_dir, firmware, payload, notes, config.
+    ui:   ConsoleUI-like object (confirm, proceed, say, progress).
+    """
+    test, safety = srn.test, srn.safety
+    n_total = sum(len(g['steps']) for g in groups)
+    result = {'completed_steps': 0, 'total_steps': n_total, 'aborted': False,
+              'abort_reason': None, 'stopped_by_operator': False}
+    recorder = None
+    code = 0
+
+    def progress(phase, **kw):
+        ui.progress(phase=phase, completed=result['completed_steps'], total=n_total, **kw)
+
+    try:
+        progress('waiting_feedback')
+        ui.say('Waiting for feedback on joint_states_single'
+               + ('' if opts.sim else ' and arm_status') + ' ...')
+        if not srn.wait_for_feedback():
+            ui.say('No (fresh) feedback - is the driver / simulation running?', error=True)
+            return 3
+        if not opts.sim:
+            reason = check_status(srn.status)
+            if reason:
+                ui.say(f'Arm status not OK: {reason}', error=True)
+                return 3
+
+        # -------- enable (real arm) --------
+        if not opts.sim:
+            progress('enable')
+            if not ui.confirm('Arm will be ENABLED (motors hold position). Area clear, '
+                              'e-stop in reach?', allow_auto=False):
+                return 1
+            if not call_enable(srn.node, True):
+                ui.say('Enabling failed (enable_srv).', error=True)
+                return 3
+            ui.say('Arm enabled.')
+
+        # -------- start pose --------
+        with srn.lock:
+            q = dict(srn.q)
+        off = max(abs(q[j] - base[j]) for j in ARM_JOINTS)
+        if off > math.radians(float(safety['base_tolerance_deg'])):
+            progress('move_base')
+            ui.say('Current pose [deg]: '
+                   + ', '.join(f'{math.degrees(q[j]):.1f}' for j in ARM_JOINTS))
+            if not ui.confirm(f'Arm is {math.degrees(off):.1f} deg away from base pose. Move '
+                              f'there SLOWLY ({test["slow_speed_pct"]}%)?'):
+                return 1
+        # hold current pose first (streaming starts here)
+        srn.set_target(q, int(test['slow_speed_pct']))
+        progress('move_base')
+        if not srn.wait(0.5) or not srn.move_slow(base, 'move to base'):
+            raise RuntimeError('abort')
+
+        # -------- recording --------
+        os.makedirs(opts.out_dir, exist_ok=True)
+        if opts.record:
+            bag_dir = os.path.join(opts.out_dir, 'bag')
+            recorder = subprocess.Popen(['ros2', 'bag', 'record', '-s', 'mcap', '-o', bag_dir]
+                                        + RECORD_TOPICS, start_new_session=True,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ui.say(f'Recording to {bag_dir} ...')
+            progress('recording')
+            if not srn.wait(3.0):          # let the recorder discover topics
+                raise RuntimeError('abort')
+
+        # -------- groups --------
+        for gi, g in enumerate(groups):
+            joint, speed = g['joint'], g['speed_pct']
+            ginfo = {'group': gi, 'n_groups': len(groups), 'joint': joint,
+                     'speed_pct': speed, 'n_steps': len(g['steps'])}
+            progress('group_wait', step=0, **ginfo)
+            if not ui.proceed(f'Group {gi + 1}/{len(groups)}: {joint} at {speed}% '
+                              f'({len(g["steps"])} steps).'):
+                ui.say('Stopped by operator.')
+                result['stopped_by_operator'] = True
+                break
+            srn.event('group_start', group=gi, joint=joint, speed_pct=speed)
+            progress('group_run', step=0, **ginfo)
+            if not srn.wait(float(test['pre_wait_s'])):
+                break
+            for si, s in enumerate(g['steps']):
+                for phase, target in (('out', s['out_target']), ('back', s['back_target'])):
+                    with srn.lock:
+                        q_before = srn.q[joint]
+                    t_cmd = srn.set_target(target, speed)
+                    if t_cmd is None:
+                        break
+                    srn.event('step', group=gi, step=si, phase=phase, joint=joint, t_cmd=t_cmd,
+                              joint_index=ARM_JOINTS.index(joint), speed_pct=speed,
+                              amplitude=s['amplitude'] * s['direction'], rep=s['rep'],
+                              q_cmd_from=srn.segment_start[joint], q_cmd_to=target[joint],
+                              q_meas_at_cmd=q_before)
+                    if not srn.wait(float(test['hold_s'])):
+                        break
+                    settle_tol = math.radians(float(safety['settle_tolerance_deg']))
+                    ok, worst, err = srn.settled(settle_tol)
+                    if not ok:
+                        srn.abort(f'not settled after {test["hold_s"]} s: {worst} error '
+                                  f'{math.degrees(err):.2f} deg')
+                        break
+                if srn.aborted:
+                    break
+                result['completed_steps'] += 1
+                progress('group_run', step=si + 1, **ginfo)
+                ui.say(f'  step {si + 1}/{len(g["steps"])} ok '
+                       f'({"+" if s["direction"] > 0 else "-"}'
+                       f'{math.degrees(s["amplitude"]):.1f} deg)')
+            if srn.aborted:
+                break
+            srn.event('group_end', group=gi)
+            ui.say('  peak |effort| so far [Nm]: '
+                   + ', '.join(f'{e:.2f}' for e in srn.peak_effort))
+
+        # -------- rest --------
+        if not srn.aborted:
+            progress('rest')
+            if ui.confirm('Done. Move to rest pose slowly?'):
+                srn.move_slow(rest, 'move to rest')
+
+    except KeyboardInterrupt:
+        srn.abort('operator Ctrl-C')
+    except RuntimeError:
+        pass
+    finally:
+        if srn.aborted:
+            progress('aborted', reason=srn.abort_reason)
+            if threading.current_thread() is threading.main_thread():
+                # keep streaming the hold for a moment, Ctrl-C again is ignored here
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
+            time.sleep(float(safety['abort_hold_s']))
+        srn.event('done', aborted=srn.aborted, reason=srn.abort_reason)
+        time.sleep(0.3)
+        with srn.lock:
+            srn.streaming = False
+        if recorder is not None:
+            recorder.send_signal(signal.SIGINT)
+            try:
+                recorder.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                recorder.kill()
+        result.update(aborted=srn.aborted, abort_reason=srn.abort_reason)
+        if os.path.isdir(opts.out_dir):
+            write_metadata(opts, srn.test, srn.safety, result, srn.peak_effort)
+            ui.say(f'Data in {opts.out_dir}')
+    if srn.aborted:
+        ui.say(f'ABORTED: {srn.abort_reason}. Arm is holding position'
+               + ('.' if opts.sim else ' and still ENABLED.'), error=True)
+        code = 4
+    progress('aborted' if srn.aborted else 'done', reason=srn.abort_reason,
+             out_dir=opts.out_dir if os.path.isdir(opts.out_dir) else '')
+    return code
 
 
 def main(argv=None):
@@ -449,184 +642,75 @@ def main(argv=None):
     except (ConfigError, KeyError, ValueError) as e:
         print(f'CONFIG REJECTED: {e}', file=sys.stderr)
         return 2
-    print(f'Config: {args.config}')
-    print_schedule(base, rest, groups, test)
+    print(f'Config: {args.config}\n')
+    print(format_schedule(base, rest, groups, test) + '\n')
     if args.dry_run:
         print('Dry run: nothing was published.')
         return 0
 
     import rclpy
     from rclpy.executors import SingleThreadedExecutor
+    from rclpy.node import Node
     from rclpy.signals import SignalHandlerOptions
     # We handle Ctrl-C ourselves so the node can still publish the hold command.
     rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)
-    srn = StepResponseNode(test, safety, args.sim)
+    node = Node('piper_step_response')
+    srn = StepResponseNode(node, test, safety, args.sim)
     if args.sim:
         print('SIM: effort thresholds are not enforced (sim efforts are not comparable).')
     executor = SingleThreadedExecutor()
-    executor.add_node(srn.node)
+    executor.add_node(node)
     spin_thread = threading.Thread(target=executor.spin, daemon=True)
     spin_thread.start()
 
-    out_dir = os.path.expanduser(args.out or os.path.join(
-        '~/piper_step_data', datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-        + ('_sim' if args.sim else '')))
-    recorder = None
-    result = {'completed_steps': 0, 'aborted': False, 'abort_reason': None}
+    opts = argparse.Namespace(sim=args.sim, record=not args.no_record,
+                              out_dir=os.path.expanduser(args.out or default_out_dir(args.sim)),
+                              firmware=args.firmware, payload=args.payload, notes=args.notes,
+                              config=args.config)
     try:
-        print('Waiting for feedback on joint_states_single'
-              + ('' if args.sim else ' and arm_status') + ' ...')
-        if not srn.wait_for_feedback():
-            print('No (fresh) feedback - is piper_ctrl_single_node running?', file=sys.stderr)
-            return 3
-        if not args.sim:
-            reason = check_status(srn.status)
-            if reason:
-                print(f'Arm status not OK: {reason}', file=sys.stderr)
-                return 3
-
-        # -------- enable (real arm) --------
-        if not args.sim:
-            if not confirm('Arm will be ENABLED (motors hold position). Area clear, '
-                           'e-stop in reach?', False):
-                return 1
-            if not call_enable(srn):
-                print('Enabling failed (enable_srv).', file=sys.stderr)
-                return 3
-
-        # -------- start pose --------
-        with srn.lock:
-            q = dict(srn.q)
-        off = max(abs(q[j] - base[j]) for j in ARM_JOINTS)
-        if off > math.radians(float(safety['base_tolerance_deg'])):
-            print('Current pose [deg]: '
-                  + ', '.join(f'{math.degrees(q[j]):.1f}' for j in ARM_JOINTS))
-            if not confirm(f'Arm is {math.degrees(off):.1f} deg away from base pose. Move there '
-                           f'SLOWLY ({test["slow_speed_pct"]}%)?', args.yes):
-                return 1
-        # hold current pose first (streaming starts here)
-        srn.set_target(q, int(test['slow_speed_pct']))
-        if not srn.wait(0.5) or not srn.move_slow(base, 'move to base'):
-            raise RuntimeError('abort')
-
-        # -------- recording --------
-        os.makedirs(out_dir, exist_ok=True)
-        if not args.no_record:
-            bag_dir = os.path.join(out_dir, 'bag')
-            recorder = subprocess.Popen(['ros2', 'bag', 'record', '-s', 'mcap', '-o', bag_dir]
-                                        + RECORD_TOPICS, start_new_session=True)
-            print(f'Recording to {bag_dir} ...')
-            if not srn.wait(3.0):          # let the recorder discover topics
-                raise RuntimeError('abort')
-
-        # -------- groups --------
-        for gi, g in enumerate(groups):
-            joint, speed = g['joint'], g['speed_pct']
-            if not press_enter(f'\nGroup {gi + 1}/{len(groups)}: {joint} at {speed}% '
-                               f'({len(g["steps"])} steps).', args.yes):
-                print('Stopped by operator.')
-                break
-            srn.event('group_start', group=gi, joint=joint, speed_pct=speed)
-            if not srn.wait(float(test['pre_wait_s'])):
-                break
-            for si, s in enumerate(g['steps']):
-                for phase, target in (('out', s['out_target']), ('back', s['back_target'])):
-                    with srn.lock:
-                        q_before = srn.q[joint]
-                    t_cmd = srn.set_target(target, speed)
-                    if t_cmd is None:
-                        break
-                    srn.event('step', group=gi, step=si, phase=phase, joint=joint, t_cmd=t_cmd,
-                              joint_index=ARM_JOINTS.index(joint), speed_pct=speed,
-                              amplitude=s['amplitude'] * s['direction'], rep=s['rep'],
-                              q_cmd_from=srn.segment_start[joint], q_cmd_to=target[joint],
-                              q_meas_at_cmd=q_before)
-                    if not srn.wait(float(test['hold_s'])):
-                        break
-                    settle_tol = math.radians(float(safety['settle_tolerance_deg']))
-                    ok, worst, err = srn.settled(settle_tol)
-                    if not ok:
-                        srn.abort(f'not settled after {test["hold_s"]} s: {worst} error '
-                                  f'{math.degrees(err):.2f} deg')
-                        break
-                if srn.aborted:
-                    break
-                result['completed_steps'] += 1
-                print(f'  step {si + 1}/{len(g["steps"])} ok '
-                      f'({"+" if s["direction"] > 0 else "-"}'
-                      f'{math.degrees(s["amplitude"]):.1f} deg)')
-            if srn.aborted:
-                break
-            srn.event('group_end', group=gi)
-            print('  peak |effort| so far [Nm]: '
-                  + ', '.join(f'{e:.2f}' for e in srn.peak_effort))
-
-        # -------- rest --------
-        if not srn.aborted and confirm('Done. Move to rest pose slowly?', args.yes):
-            srn.move_slow(rest, 'move to rest')
-
-    except KeyboardInterrupt:
-        srn.abort('operator Ctrl-C')
-    except RuntimeError:
-        pass
+        code = run_sequence(srn, base, rest, groups, opts, ConsoleUI(args.yes))
     finally:
-        if srn.aborted:
-            # keep streaming the hold for a moment, Ctrl-C again is ignored here
-            signal.signal(signal.SIGINT, signal.SIG_IGN)
-            time.sleep(float(safety['abort_hold_s']))
-        srn.event('done', aborted=srn.aborted, reason=srn.abort_reason)
-        time.sleep(0.3)
-        with srn.lock:
-            srn.streaming = False
-        if recorder is not None:
-            recorder.send_signal(signal.SIGINT)
-            try:
-                recorder.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                recorder.kill()
-        result.update(aborted=srn.aborted, abort_reason=srn.abort_reason)
-        if os.path.isdir(out_dir):
-            write_metadata(out_dir, args, test, safety, result, srn.peak_effort)
-            print(f'Data in {out_dir}')
+        srn.close()
         executor.shutdown(timeout_sec=2.0)
         spin_thread.join(timeout=2.0)
-        srn.node.destroy_node()
+        node.destroy_node()
         rclpy.try_shutdown()
-    if srn.aborted:
-        print(f'ABORTED: {srn.abort_reason}. Arm is holding position and still ENABLED.',
-              file=sys.stderr)
-        return 4
-    return 0
+    return code
 
 
-def call_enable(srn, timeout=10.0):
+def call_enable(node, enable, timeout=10.0):
+    """Call the driver's enable_srv from a non-executor thread. Returns success."""
     from piper_msgs.srv import Enable
-    client = srn.node.create_client(Enable, 'enable_srv')
-    if not client.wait_for_service(timeout_sec=3.0):
-        return False
-    future = client.call_async(Enable.Request(enable_request=True))
-    end = time.monotonic() + timeout
-    while not future.done() and time.monotonic() < end:
-        time.sleep(0.05)
-    return future.done() and future.result() is not None and future.result().enable_response
+    client = node.create_client(Enable, 'enable_srv')
+    try:
+        if not client.wait_for_service(timeout_sec=3.0):
+            return False
+        future = client.call_async(Enable.Request(enable_request=bool(enable)))
+        end = time.monotonic() + timeout
+        while not future.done() and time.monotonic() < end:
+            time.sleep(0.05)
+        return (future.done() and future.result() is not None
+                and bool(future.result().enable_response))
+    finally:
+        node.destroy_client(client)
 
 
-def write_metadata(out_dir, args, test, safety, result, peak_effort):
+def write_metadata(opts, test, safety, result, peak_effort):
     meta = {
         'created': datetime.datetime.now().isoformat(),
-        'sim': args.sim,
-        'firmware': args.firmware,
-        'payload': args.payload,
-        'notes': args.notes,
+        'sim': opts.sim,
+        'firmware': opts.firmware,
+        'payload': opts.payload,
+        'notes': opts.notes,
         'git_rev': git_rev(),
         'piper_sdk': sdk_version(),
-        'config_file': os.path.abspath(args.config),
+        'config_file': os.path.abspath(opts.config),
         'step_test': test,
         'safety': safety,
         'result': result,
         'peak_abs_effort_nm': [round(e, 3) for e in peak_effort],
     }
-    with open(os.path.join(out_dir, 'metadata.yaml'), 'w') as f:
+    with open(os.path.join(opts.out_dir, 'metadata.yaml'), 'w') as f:
         yaml.safe_dump(meta, f, sort_keys=False)
 
 

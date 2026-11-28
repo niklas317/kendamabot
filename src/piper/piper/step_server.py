@@ -21,6 +21,7 @@ Interface (std_msgs/String, JSON):
                             {"cmd": "dry_run", "config": path}
                             {"cmd": "start", "config": path, "firmware": str, "notes": str,
                              "payload": str, "record": bool, "auto_confirm": bool (sim only)}
+                            {"cmd": "goto", "goal": [6 x rad], "speed_pct": int, "config": path}
                             {"cmd": "answer", "id": int, "yes": bool}
                             {"cmd": "stop"}                 abort -> hold position
                             {"cmd": "disable_motors"}       real only, not while running
@@ -36,15 +37,17 @@ import subprocess
 import threading
 import time
 
-from piper.joint_utils import ARM_JOINTS
+from geometry_msgs.msg import TransformStamped
+from piper.joint_utils import ARM_JOINTS, validate_arm_command
 from piper.step_response import (build_schedule, call_enable, check_status, ConfigError,
-                                 default_out_dir, format_schedule, load_config, run_sequence,
-                                 StepResponseNode)
+                                 default_out_dir, format_schedule, load_config, run_goto,
+                                 run_sequence, StepResponseNode)
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
+from tf2_ros import StaticTransformBroadcaster
 
 DRIVER_NODE = {'sim': 'mujoco_joint_controller', 'real': 'piper_ctrl_single_node'}
 FEEDBACK_TOPIC = '/joint_states_single'
@@ -140,6 +143,13 @@ class StepServer(Node):
         self.log_pub = self.create_publisher(String, '/piper_step/log', 100)
         self.relay_pub = self.create_publisher(JointState, '/piper_step/joint_states', 10)
         self.create_subscription(String, '/piper_step/command', self._on_command, 10)
+        # anchor of the goal-pose ghost robot (robot_state_publisher with frame_prefix goal/)
+        self.goal_anchor = StaticTransformBroadcaster(self)
+        anchor = TransformStamped()
+        anchor.header.stamp = self.get_clock().now().to_msg()
+        anchor.header.frame_id, anchor.child_frame_id = 'world', 'goal/world'
+        anchor.transform.rotation.w = 1.0
+        self.goal_anchor.sendTransform(anchor)
         self.create_subscription(JointState, FEEDBACK_TOPIC, self._on_feedback, 10)
         from piper_msgs.msg import PiperStatusMsg
         self.create_subscription(PiperStatusMsg, '/arm_status', self._on_arm_status, 10)
@@ -244,6 +254,8 @@ class StepServer(Node):
             self._dry_run(c.get('config') or self.get_parameter('config').value)
         elif cmd == 'start':
             self._start_run(c)
+        elif cmd == 'goto':
+            self._start_goto(c)
         elif cmd == 'disable_motors':
             self._background(self._disable_motors)
         else:
@@ -446,21 +458,27 @@ class StepServer(Node):
         for line in format_schedule(base, rest, groups, test).splitlines():
             self.log(line)
 
-    def _start_run(self, c):
+    def _ready_for_motion(self):
+        """Check that motion may start (common to runs and gotos)."""
         if self._running():
             self.log('A run is already active.', True)
-            return
+            return False
         if self.op_lock.locked():
             self.log('Busy - wait for the current operation to finish.', True)
-            return
-        mode = self.mode
+            return False
         if self.backend != 'connected':
-            self.log(f'Not connected to the {mode.upper()} backend.', True)
-            return
-        reason = self._graph_check(mode)
+            self.log(f'Not connected to the {self.mode.upper()} backend.', True)
+            return False
+        reason = self._graph_check(self.mode)
         if reason:
             self.log(f'Refusing to start: {reason}', True)
+            return False
+        return True
+
+    def _start_run(self, c):
+        if not self._ready_for_motion():
             return
+        mode = self.mode
         firmware = (c.get('firmware') or '').strip()
         if mode == 'real' and not firmware:
             self.log('Enter the firmware version before running on the real arm.', True)
@@ -479,7 +497,7 @@ class StepServer(Node):
                                   config=config)
         ui = PanelUI(self, sim, bool(c.get('auto_confirm', False)))
         with self.lock:
-            self.run_state, self.progress = 'running', {'phase': 'starting'}
+            self.run_state, self.progress = 'running', {'phase': 'starting', 'kind': 'steps'}
         self.log(f'=== {mode.upper()} run: {config} ===')
         if sim:
             self.log('SIM: effort thresholds are not enforced.')
@@ -499,6 +517,52 @@ class StepServer(Node):
                     self.run_state = {0: 'done', 4: 'aborted'}.get(code, 'failed')
                     self.prompt = None
                 self.log(f'=== run finished: {self.run_state} ===', code not in (0,))
+                self.publish_status()
+        self.run_thread = threading.Thread(target=runner, daemon=True)
+        self.run_thread.start()
+
+    def _start_goto(self, c):
+        if not self._ready_for_motion():
+            return
+        mode, sim = self.mode, self.mode == 'sim'
+        goal_list = c.get('goal') or []
+        ok, goal = validate_arm_command(list(ARM_JOINTS), [float(v) for v in goal_list])
+        if not ok:
+            self.log(f'Goal rejected: {goal}', True)
+            return
+        try:
+            speed = int(c.get('speed_pct', 10))
+        except (TypeError, ValueError):
+            speed = 0
+        if not 1 <= speed <= 100:
+            self.log(f'Speed {c.get("speed_pct")!r} outside [1, 100] %', True)
+            return
+        config = c.get('config') or self.get_parameter('config').value
+        try:
+            test, safety = load_config(config)      # safety thresholds for the watchdog
+        except (ConfigError, KeyError, ValueError, OSError) as e:
+            self.log(f'CONFIG REJECTED: {e}', True)
+            return
+        ui = PanelUI(self, sim, auto_confirm=False)
+        with self.lock:
+            self.run_state, self.progress = 'running', {'phase': 'starting', 'kind': 'goto'}
+        self.log(f'=== {mode.upper()} goto at {speed}% ===')
+
+        def runner():
+            code = 3
+            try:
+                self.srn = srn = StepResponseNode(self, test, safety, sim)
+                ui.srn = srn
+                code = run_goto(srn, goal, speed, sim, ui)
+            except Exception as e:
+                self.log(f'goto failed: {e}', True)
+            finally:
+                if self.srn is not None:
+                    self.srn.close()
+                with self.lock:
+                    self.run_state = {0: 'done', 4: 'aborted'}.get(code, 'failed')
+                    self.prompt = None
+                self.log(f'=== goto finished: {self.run_state} ===', code != 0)
                 self.publish_status()
         self.run_thread = threading.Thread(target=runner, daemon=True)
         self.run_thread.start()

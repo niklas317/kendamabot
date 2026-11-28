@@ -57,6 +57,11 @@
             </body>
         </body>
     </worldbody>
+    <contact>
+        <!-- adjacent meshes overlap slightly; without these the contacts jam the joints -->
+        <exclude body1="world" body2="link1"/>
+        <exclude body1="link7" body2="link8"/>
+    </contact>
     <actuator>
         <position name="joint1" ctrllimited="true" ctrlrange="-2.618 2.618" joint="joint1" kp="10000" user="1" forcelimited="true" forcerange="-20000 20000"/>
         <position name="joint2" ctrllimited="true" ctrlrange="0 3.14158" joint="joint2" kp="2000" user="1" forcelimited="true" forcerange="-20000 20000"/>

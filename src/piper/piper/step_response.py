@@ -351,10 +351,14 @@ class StepResponseNode:
 
     def move_slow(self, goal, label):
         """Slow, tracked move to `goal` at slow_speed_pct. Returns success."""
+        return self.move_to(goal, int(self.test['slow_speed_pct']), label)
+
+    def move_to(self, goal, speed, label):
+        """Tracked move to `goal` at `speed` % (watchdog active). Returns success."""
         with self.lock:
             start = dict(self.q)
         dist = max(abs(goal[j] - start[j]) for j in ARM_JOINTS)
-        speed = int(self.test['slow_speed_pct'])
+        speed = int(min(max(speed, 1), HARD_MAX_SPEED_PCT))
         # generous timeout: assume >= 0.05 rad/s at 10 %
         timeout = 5.0 + dist / (0.05 * speed / 10.0)
         self.log.info(f'{label}: max travel {math.degrees(dist):.1f} deg at {speed}% '
@@ -608,6 +612,58 @@ def run_sequence(srn, base, rest, groups, opts, ui):
         code = 4
     progress('aborted' if srn.aborted else 'done', reason=srn.abort_reason,
              out_dir=opts.out_dir if os.path.isdir(opts.out_dir) else '')
+    return code
+
+
+def run_goto(srn, goal, speed_pct, sim, ui):
+    """Move to a joint-space goal (dict joint->rad) at speed_pct with the watchdog.
+
+    Returns 0 ok, 1 declined, 3 not ready, 4 aborted. The goal must already be
+    validated against the joint limits (validate_arm_command).
+    """
+    safety = srn.safety
+    code = 0
+    try:
+        ui.progress(phase='waiting_feedback', completed=0, total=1)
+        if not srn.wait_for_feedback():
+            ui.say('No (fresh) feedback - is the driver / simulation running?', error=True)
+            return 3
+        if not sim:
+            reason = check_status(srn.status)
+            if reason:
+                ui.say(f'Arm status not OK: {reason}', error=True)
+                return 3
+        with srn.lock:
+            q = dict(srn.q)
+        joint = max(ARM_JOINTS, key=lambda j: abs(goal[j] - q[j]))
+        travel = math.degrees(abs(goal[joint] - q[joint]))
+        ui.say('Goal [deg]: ' + ', '.join(f'{math.degrees(goal[j]):.1f}' for j in ARM_JOINTS)
+               + f'  (max travel {travel:.1f} deg on {joint}, {speed_pct}%)')
+        if not sim:
+            ui.progress(phase='enable', completed=0, total=1, joint=joint)
+            if not ui.confirm(f'Arm will be ENABLED and move to the goal pose: max travel '
+                              f'{travel:.1f} deg ({joint}) at {speed_pct}%. Area clear, '
+                              f'e-stop in reach?', allow_auto=False):
+                return 1
+            if not call_enable(srn.node, True):
+                ui.say('Enabling failed (enable_srv).', error=True)
+                return 3
+        ui.progress(phase='goto', completed=0, total=1, joint=joint, speed_pct=speed_pct)
+        srn.set_target(q, speed_pct)          # hold current pose first
+        if srn.wait(0.3) and srn.move_to(goal, speed_pct, 'move to goal'):
+            ui.say('Goal reached.')
+    except KeyboardInterrupt:
+        srn.abort('operator Ctrl-C')
+    finally:
+        if srn.aborted:
+            time.sleep(float(safety['abort_hold_s']))
+        with srn.lock:
+            srn.streaming = False
+    if srn.aborted:
+        ui.say(f'ABORTED: {srn.abort_reason}. Arm is holding position.', error=True)
+        code = 4
+    ui.progress(phase='aborted' if srn.aborted else 'done', completed=0 if srn.aborted else 1,
+                total=1, reason=srn.abort_reason)
     return code
 
 

@@ -21,7 +21,11 @@ The **Step Response** panel is a front end for `piper_step_server`, which uses t
 3. Pick a config, use **Dry run** to check it, and enter the firmware version (REAL only).
 4. Press **Start**. Confirmations ("enable?", "move to base?", "start group?") appear as a yellow box with Yes/Go and No/Stop buttons. **STOP (hold position)** aborts at any time.
 5. The live plot shows commanded vs. measured position of the tested joint, and the 3D view shows the measured pose. The robot model is fed from `/piper_step/joint_states`, never from `/joint_states`.
-6. **Disable motors...** (REAL only) asks for confirmation first. The arm goes limp.
+6. **Goal pose tab**: set a joint-space goal with the sliders, or use *Copy current pose* / *Zero pose*. Pick a speed (1–100%) and press **Move to goal**. While this tab is open, a transparent "Goal (ghost)" robot shows the goal in the 3D view.
+   - The move uses the same watchdog as the step tests: tracking, effort, arm status and stale feedback. STOP holds the arm.
+   - On the real arm the server asks for confirmation (max travel and speed) and then enables the arm.
+   - Goals outside the URDF joint limits are rejected.
+7. **Disable motors...** (REAL only) asks for confirmation first. The arm goes limp.
 
 Backend output is written to `~/piper_step_data/logs/backend_<mode>.log`. Runs land in `~/piper_step_data/<timestamp>[_sim]/`, the same layout as the CLI.
 

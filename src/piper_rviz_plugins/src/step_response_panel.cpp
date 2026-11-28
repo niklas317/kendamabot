@@ -1,12 +1,17 @@
 #include "step_response_panel.hpp"
 
 #include <pluginlib/class_list_macros.hpp>
+#include <rviz_common/display.hpp>
 #include <rviz_common/display_context.hpp>
+#include <rviz_common/display_group.hpp>
 #include <rviz_common/ros_integration/ros_node_abstraction_iface.hpp>
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QGridLayout>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QFrame>
@@ -24,7 +29,10 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
+#include <QSlider>
+#include <QSpinBox>
 #include <QSplitter>
+#include <QTabWidget>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -40,6 +48,10 @@ namespace
 {
 const char * kJoints[6] = {"joint1", "joint2", "joint3", "joint4", "joint5", "joint6"};
 constexpr double kKeepSeconds = 12.0;
+// URDF joint limits [rad], same as piper/joint_utils.py JOINT_LIMITS (firmware >= S-V1.6-3)
+constexpr double kLimitsRad[6][2] = {
+  {-2.618, 2.618}, {0.0, 3.14}, {-2.967, 0.0}, {-1.745, 1.745}, {-1.22, 1.22}, {-2.0944, 2.0944}};
+const char * kGhostDisplay = "Goal (ghost)";
 
 void trim(std::deque<std::pair<double, double>> & s, double now)
 {
@@ -55,7 +67,12 @@ StepResponsePanel::StepResponsePanel(QWidget * parent)
   buildUi();
 }
 
-StepResponsePanel::~StepResponsePanel() = default;
+StepResponsePanel::~StepResponsePanel()
+{
+  if (timer_) {
+    timer_->stop();
+  }
+}
 
 double StepResponsePanel::nowSec() const
 {
@@ -119,55 +136,22 @@ void StepResponsePanel::buildUi()
   connect(real_radio_, &QRadioButton::clicked, this, &StepResponsePanel::onModeClicked);
   connect(connect_btn_, &QPushButton::clicked, this, &StepResponsePanel::onConnectClicked);
 
-  // ---- test definition ----
-  auto * test_box = new QGroupBox(tr("Test"));
-  auto * form = new QFormLayout(test_box);
-  auto * cfg_row = new QHBoxLayout;
-  config_edit_ = new QLineEdit;
-  config_edit_->setPlaceholderText(tr("default: piper/config/step_tests.yaml"));
-  browse_btn_ = new QPushButton(tr("..."));
-  browse_btn_->setMaximumWidth(30);
-  dry_run_btn_ = new QPushButton(tr("Dry run"));
-  dry_run_btn_->setToolTip(tr("Validate the matrix and print the schedule (moves nothing)"));
-  cfg_row->addWidget(config_edit_, 1);
-  cfg_row->addWidget(browse_btn_);
-  cfg_row->addWidget(dry_run_btn_);
-  form->addRow(tr("Config:"), cfg_row);
-  auto * meta_row = new QHBoxLayout;
-  firmware_edit_ = new QLineEdit;
-  firmware_edit_->setPlaceholderText(tr("REAL: e.g. S-V1.6-3"));
-  notes_edit_ = new QLineEdit;
-  notes_edit_->setPlaceholderText(tr("notes (metadata)"));
-  meta_row->addWidget(firmware_edit_, 1);
-  meta_row->addWidget(notes_edit_, 2);
-  form->addRow(tr("Firmware:"), meta_row);
-  auto * opt_row = new QHBoxLayout;
-  record_check_ = new QCheckBox(tr("Record bag"));
-  record_check_->setChecked(true);
-  auto_check_ = new QCheckBox(tr("Auto-confirm (sim only)"));
-  opt_row->addWidget(record_check_);
-  opt_row->addWidget(auto_check_);
-  opt_row->addStretch();
-  form->addRow(opt_row);
-  root->addWidget(test_box);
-  connect(browse_btn_, &QPushButton::clicked, this, &StepResponsePanel::onBrowseClicked);
-  connect(dry_run_btn_, &QPushButton::clicked, this, &StepResponsePanel::onDryRunClicked);
+  // ---- tabs: step test / goal pose ----
+  tabs_ = new QTabWidget;
+  tabs_->addTab(buildStepTab(), tr("Step test"));
+  tabs_->addTab(buildGoalTab(), tr("Goal pose"));
+  root->addWidget(tabs_);
+  connect(tabs_, &QTabWidget::currentChanged, this, &StepResponsePanel::onTabChanged);
 
-  // ---- run controls ----
-  auto * run_row = new QHBoxLayout;
-  start_btn_ = new QPushButton(tr("Start"));
-  start_btn_->setMinimumHeight(36);
+  // ---- STOP (shared by both tabs) ----
   stop_btn_ = new QPushButton(tr("STOP  (hold position)"));
   stop_btn_->setMinimumHeight(36);
   stop_btn_->setStyleSheet(
     "QPushButton { background: #c62828; color: white; font-weight: bold; }"
     "QPushButton:disabled { background: #7a4a4a; color: #ddd; }");
-  stop_btn_->setToolTip(tr("Abort the run: the arm holds its current position.\n"
+  stop_btn_->setToolTip(tr("Abort the run / move: the arm holds its current position.\n"
     "In an emergency use the hardware e-stop!"));
-  run_row->addWidget(start_btn_, 1);
-  run_row->addWidget(stop_btn_, 1);
-  root->addLayout(run_row);
-  connect(start_btn_, &QPushButton::clicked, this, &StepResponsePanel::onStartClicked);
+  root->addWidget(stop_btn_);
   connect(stop_btn_, &QPushButton::clicked, this, &StepResponsePanel::onStopClicked);
 
   // ---- operator prompt ----
@@ -242,12 +226,136 @@ void StepResponsePanel::buildUi()
   applyStatus(QJsonObject());   // initial (server unknown) state
 }
 
+QWidget * StepResponsePanel::buildStepTab()
+{
+  auto * page = new QWidget;
+  auto * lay = new QVBoxLayout(page);
+  lay->setContentsMargins(2, 2, 2, 2);
+  auto * test_box = new QWidget;
+  auto * form = new QFormLayout(test_box);
+  form->setContentsMargins(0, 0, 0, 0);
+  auto * cfg_row = new QHBoxLayout;
+  config_edit_ = new QLineEdit;
+  config_edit_->setPlaceholderText(tr("default: piper/config/step_tests.yaml"));
+  browse_btn_ = new QPushButton(tr("..."));
+  browse_btn_->setMaximumWidth(30);
+  dry_run_btn_ = new QPushButton(tr("Dry run"));
+  dry_run_btn_->setToolTip(tr("Validate the matrix and print the schedule (moves nothing)"));
+  cfg_row->addWidget(config_edit_, 1);
+  cfg_row->addWidget(browse_btn_);
+  cfg_row->addWidget(dry_run_btn_);
+  form->addRow(tr("Config:"), cfg_row);
+  auto * meta_row = new QHBoxLayout;
+  firmware_edit_ = new QLineEdit;
+  firmware_edit_->setPlaceholderText(tr("REAL: e.g. S-V1.6-3"));
+  notes_edit_ = new QLineEdit;
+  notes_edit_->setPlaceholderText(tr("notes (metadata)"));
+  meta_row->addWidget(firmware_edit_, 1);
+  meta_row->addWidget(notes_edit_, 2);
+  form->addRow(tr("Firmware:"), meta_row);
+  auto * opt_row = new QHBoxLayout;
+  record_check_ = new QCheckBox(tr("Record bag"));
+  record_check_->setChecked(true);
+  auto_check_ = new QCheckBox(tr("Auto-confirm (sim only)"));
+  opt_row->addWidget(record_check_);
+  opt_row->addWidget(auto_check_);
+  opt_row->addStretch();
+  form->addRow(opt_row);
+  lay->addWidget(test_box);
+  start_btn_ = new QPushButton(tr("Start"));
+  start_btn_->setMinimumHeight(36);
+  lay->addWidget(start_btn_);
+  lay->addStretch();
+  connect(browse_btn_, &QPushButton::clicked, this, &StepResponsePanel::onBrowseClicked);
+  connect(dry_run_btn_, &QPushButton::clicked, this, &StepResponsePanel::onDryRunClicked);
+  connect(start_btn_, &QPushButton::clicked, this, &StepResponsePanel::onStartClicked);
+  return page;
+}
+
+QWidget * StepResponsePanel::buildGoalTab()
+{
+  auto * page = new QWidget;
+  auto * lay = new QVBoxLayout(page);
+  lay->setContentsMargins(2, 2, 2, 2);
+  auto * grid = new QGridLayout;
+  for (int j = 0; j < 6; ++j) {
+    const double lo = kLimitsRad[j][0] * 180.0 / M_PI, hi = kLimitsRad[j][1] * 180.0 / M_PI;
+    auto * slider = new QSlider(Qt::Horizontal);
+    slider->setRange(static_cast<int>(std::ceil(lo * 10)), static_cast<int>(std::floor(hi * 10)));
+    auto * spin = new QDoubleSpinBox;
+    spin->setRange(lo, hi);
+    spin->setDecimals(1);
+    spin->setSingleStep(0.5);
+    spin->setSuffix(QString::fromUtf8(" °"));
+    spin->setKeyboardTracking(false);
+    goal_sliders_[j] = slider;
+    goal_spins_[j] = spin;
+    grid->addWidget(new QLabel(kJoints[j]), j, 0);
+    grid->addWidget(slider, j, 1);
+    grid->addWidget(spin, j, 2);
+    connect(slider, &QSlider::valueChanged, this, [this, j](int v) {
+        QSignalBlocker b(goal_spins_[j]);
+        goal_spins_[j]->setValue(v / 10.0);
+      });
+    connect(spin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this, j](double v) {
+        QSignalBlocker b(goal_sliders_[j]);
+        goal_sliders_[j]->setValue(static_cast<int>(std::lround(v * 10.0)));
+      });
+  }
+  grid->setColumnStretch(1, 1);
+  lay->addLayout(grid);
+
+  auto * preset_row = new QHBoxLayout;
+  copy_btn_ = new QPushButton(tr("Copy current pose"));
+  copy_btn_->setToolTip(tr("Set the goal to the measured pose of the arm"));
+  zero_btn_ = new QPushButton(tr("Zero pose"));
+  zero_btn_->setToolTip(tr("All joints 0 (the folded rest pose)"));
+  preset_row->addWidget(copy_btn_);
+  preset_row->addWidget(zero_btn_);
+  preset_row->addStretch();
+  lay->addLayout(preset_row);
+
+  auto * speed_row = new QHBoxLayout;
+  speed_row->addWidget(new QLabel(tr("Speed:")));
+  speed_slider_ = new QSlider(Qt::Horizontal);
+  speed_slider_->setRange(1, 100);
+  speed_spin_ = new QSpinBox;
+  speed_spin_->setRange(1, 100);
+  speed_spin_->setSuffix(" %");
+  speed_spin_->setToolTip(tr("MotionCtrl_2 speed rate of the arm"));
+  speed_row->addWidget(speed_slider_, 1);
+  speed_row->addWidget(speed_spin_);
+  lay->addLayout(speed_row);
+  connect(speed_slider_, &QSlider::valueChanged, speed_spin_, &QSpinBox::setValue);
+  connect(speed_spin_, qOverload<int>(&QSpinBox::valueChanged), speed_slider_,
+    &QSlider::setValue);
+  speed_spin_->setValue(10);
+
+  goal_hint_label_ = new QLabel(tr("The transparent robot in the 3D view shows the goal."));
+  goal_hint_label_->setWordWrap(true);
+  goal_hint_label_->setStyleSheet("color: gray;");
+  lay->addWidget(goal_hint_label_);
+
+  execute_btn_ = new QPushButton(tr("Move to goal"));
+  execute_btn_->setMinimumHeight(36);
+  lay->addWidget(execute_btn_);
+  lay->addStretch();
+
+  connect(copy_btn_, &QPushButton::clicked, this, &StepResponsePanel::onCopyCurrentClicked);
+  connect(zero_btn_, &QPushButton::clicked, this, &StepResponsePanel::onZeroGoalClicked);
+  connect(execute_btn_, &QPushButton::clicked, this, &StepResponsePanel::onExecuteClicked);
+  return page;
+}
+
 // --------------------------------------------------------------------------- ROS
 void StepResponsePanel::onInitialize()
 {
   node_ = getDisplayContext()->getRosNodeAbstraction().lock()->get_raw_node();
 
   cmd_pub_ = node_->create_publisher<std_msgs::msg::String>("/piper_step/command", 10);
+  // goal preview for the ghost robot (robot_state_publisher with frame_prefix goal/)
+  goal_pub_ = node_->create_publisher<sensor_msgs::msg::JointState>(
+    "/piper_step/goal_joint_states", 10);
   status_sub_ = node_->create_subscription<std_msgs::msg::String>(
     "/piper_step/status", rclcpp::QoS(1).transient_local().reliable(),
     [this](std_msgs::msg::String::ConstSharedPtr msg) {
@@ -283,6 +391,8 @@ void StepResponsePanel::onInitialize()
 
   timer_ = new QTimer(this);
   connect(timer_, &QTimer::timeout, this, &StepResponsePanel::refresh);
+  // stop touching ROS / the display tree as soon as RViz starts shutting down
+  connect(qApp, &QCoreApplication::aboutToQuit, timer_, &QTimer::stop);
   timer_->start(50);
 }
 
@@ -328,6 +438,16 @@ void StepResponsePanel::refresh()
     applyStatus(QJsonObject());
   }
   updatePlot();
+
+  ++tick_;
+  if (tick_ % 2 == 0 && goalTabActive()) {
+    publishGoalPreview();   // 10 Hz
+  }
+  // Displays are loaded after the panel: apply the ghost visibility a few times during the
+  // first seconds only (touching the display tree periodically is unsafe during shutdown).
+  if (tick_ <= 100 && tick_ % 20 == 0) {
+    setGhostVisible(goalTabActive());
+  }
 }
 
 // ----------------------------------------------------------------------- status
@@ -411,6 +531,19 @@ void StepResponsePanel::applyStatus(const QJsonObject & st)
     "QPushButton:enabled { background:#ef6c00; color:white; font-weight:bold; }" :
     "QPushButton:enabled { background:#2e7d32; color:white; font-weight:bold; }");
   stop_btn_->setEnabled(server && running);
+  execute_btn_->setEnabled(server && connected && !running);
+  execute_btn_->setText(real ? tr("Move REAL arm to goal") : tr("Move to goal (sim)"));
+  execute_btn_->setToolTip(!connected ? tr("Connect first") : QString());
+  execute_btn_->setStyleSheet(start_btn_->styleSheet());
+  for (int j = 0; j < 6; ++j) {
+    goal_sliders_[j]->setEnabled(!running);
+    goal_spins_[j]->setEnabled(!running);
+  }
+  copy_btn_->setEnabled(!running);
+  zero_btn_->setEnabled(!running);
+  speed_slider_->setEnabled(!running);
+  speed_spin_->setEnabled(!running);
+  tabs_->tabBar()->setEnabled(!running);   // no tab switching during a run
   disable_btn_->setVisible(real);
   disable_btn_->setEnabled(server && real && connected && !running);
 
@@ -430,13 +563,18 @@ void StepResponsePanel::applyStatus(const QJsonObject & st)
 
   // progress
   const int total = prog.value("total").toInt(0);
+  const bool goto_kind = prog.value("kind").toString() == "goto";
+  progress_bar_->setFormat(goto_kind ? QString("goto %v / %m") : QString("%v / %m steps"));
   progress_bar_->setRange(0, std::max(total, 1));
   progress_bar_->setValue(prog.value("completed").toInt(0));
   QString ptxt = QString("<b>%1</b>").arg(run_);
   if (prog.contains("phase")) {
     ptxt += " · " + prog.value("phase").toString();
   }
-  if (prog.contains("group")) {
+  if (goto_kind && prog.contains("joint")) {
+    ptxt += QString(" · goto (max travel on %1) @ %2%").arg(prog.value("joint").toString())
+      .arg(prog.value("speed_pct").toInt());
+  } else if (prog.contains("group")) {
     ptxt += QString(" · group %1/%2 · %3 @ %4% · step %5/%6")
       .arg(prog.value("group").toInt() + 1).arg(prog.value("n_groups").toInt())
       .arg(prog.value("joint").toString()).arg(prog.value("speed_pct").toInt())
@@ -573,6 +711,91 @@ void StepResponsePanel::onDisableMotorsClicked()
   }
 }
 
+// ------------------------------------------------------------------ goal pose
+bool StepResponsePanel::goalTabActive() const
+{
+  return tabs_ && tabs_->currentIndex() == 1;
+}
+
+void StepResponsePanel::setGoalDeg(int joint, double deg)
+{
+  goal_spins_[joint]->setValue(deg);   // clamps to the limits, syncs the slider
+}
+
+void StepResponsePanel::publishGoalPreview()
+{
+  if (!goal_pub_) {
+    return;
+  }
+  sensor_msgs::msg::JointState msg;
+  msg.header.stamp = node_->get_clock()->now();
+  for (int j = 0; j < 6; ++j) {
+    msg.name.push_back(kJoints[j]);
+    msg.position.push_back(goal_spins_[j]->value() * M_PI / 180.0);
+  }
+  msg.name.push_back("joint7");
+  msg.position.push_back(0.0);
+  msg.name.push_back("joint8");
+  msg.position.push_back(0.0);
+  goal_pub_->publish(msg);
+}
+
+void StepResponsePanel::setGhostVisible(bool visible)
+{
+  if (!getDisplayContext()) {
+    return;
+  }
+  auto * group = getDisplayContext()->getRootDisplayGroup();
+  for (int i = 0; group && i < group->numDisplays(); ++i) {
+    auto * d = group->getDisplayAt(i);
+    if (d && d->getName() == kGhostDisplay && d->isEnabled() != visible) {
+      d->setEnabled(visible);
+    }
+  }
+}
+
+void StepResponsePanel::onTabChanged(int)
+{
+  setGhostVisible(goalTabActive());
+  if (goalTabActive()) {
+    publishGoalPreview();
+  }
+}
+
+void StepResponsePanel::onCopyCurrentClicked()
+{
+  std::lock_guard<std::mutex> lk(mutex_);
+  bool any = false;
+  for (int j = 0; j < 6; ++j) {
+    if (!measured_[j].empty()) {
+      setGoalDeg(j, measured_[j].back().second);
+      any = true;
+    }
+  }
+  if (!any) {
+    log_view_->appendPlainText(tr("No feedback yet - connect first."));
+  }
+}
+
+void StepResponsePanel::onZeroGoalClicked()
+{
+  for (int j = 0; j < 6; ++j) {
+    setGoalDeg(j, 0.0);
+  }
+}
+
+void StepResponsePanel::onExecuteClicked()
+{
+  QJsonArray goal;
+  for (int j = 0; j < 6; ++j) {
+    goal.append(goal_spins_[j]->value() * M_PI / 180.0);
+  }
+  // The server asks for confirmation (and enables the arm) on the real robot.
+  sendCommand(QJsonObject{
+      {"cmd", "goto"}, {"goal", goal}, {"speed_pct", speed_spin_->value()},
+      {"config", config_edit_->text().trimmed()}});
+}
+
 // ---------------------------------------------------------------- persistence
 void StepResponsePanel::save(rviz_common::Config config) const
 {
@@ -582,6 +805,13 @@ void StepResponsePanel::save(rviz_common::Config config) const
   config.mapSetValue("firmware", firmware_edit_->text());
   config.mapSetValue("record", record_check_->isChecked());
   config.mapSetValue("auto_confirm", auto_check_->isChecked());
+  config.mapSetValue("tab", tabs_->currentIndex());
+  config.mapSetValue("goto_speed", speed_spin_->value());
+  QStringList goal;
+  for (auto * s : goal_spins_) {
+    goal << QString::number(s->value(), 'f', 1);
+  }
+  config.mapSetValue("goal_deg", goal.join(","));
 }
 
 void StepResponsePanel::load(const rviz_common::Config & config)
@@ -594,6 +824,15 @@ void StepResponsePanel::load(const rviz_common::Config & config)
   if (config.mapGetString("firmware", &s)) {firmware_edit_->setText(s);}
   if (config.mapGetBool("record", &b)) {record_check_->setChecked(b);}
   if (config.mapGetBool("auto_confirm", &b)) {auto_check_->setChecked(b);}
+  int i;
+  if (config.mapGetInt("tab", &i)) {tabs_->setCurrentIndex(i);}
+  if (config.mapGetInt("goto_speed", &i)) {speed_spin_->setValue(i);}
+  if (config.mapGetString("goal_deg", &s)) {
+    const QStringList parts = s.split(",");
+    for (int j = 0; j < 6 && j < parts.size(); ++j) {
+      setGoalDeg(j, parts[j].toDouble());
+    }
+  }
 }
 
 }  // namespace piper_rviz_plugins

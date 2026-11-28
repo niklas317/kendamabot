@@ -22,6 +22,10 @@
 
 class QCheckBox;
 class QComboBox;
+class QDoubleSpinBox;
+class QSlider;
+class QSpinBox;
+class QTabWidget;
 class QFrame;
 class QLabel;
 class QLineEdit;
@@ -57,12 +61,22 @@ private Q_SLOTS:
   void onBrowseClicked();
   void onAnswer(bool yes);
   void onDisableMotorsClicked();
+  void onExecuteClicked();
+  void onCopyCurrentClicked();
+  void onZeroGoalClicked();
+  void onTabChanged(int index);
   void refresh();   // QTimer, GUI thread
 
 private:
   using Series = std::deque<std::pair<double, double>>;
 
   void buildUi();
+  QWidget * buildStepTab();
+  QWidget * buildGoalTab();
+  void setGoalDeg(int joint, double deg);
+  void publishGoalPreview();
+  void setGhostVisible(bool visible);
+  bool goalTabActive() const;
   void sendCommand(const QJsonObject & cmd);
   void applyStatus(const QJsonObject & st);
   void updatePlot();
@@ -71,6 +85,7 @@ private:
   // ---- ROS (callbacks may run outside the GUI thread: only store data) ----
   rclcpp::Node::SharedPtr node_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr cmd_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr goal_pub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr status_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr log_sub_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr fb_sub_;
@@ -118,6 +133,18 @@ private:
   QPlainTextEdit * log_view_{};
   QPushButton * disable_btn_{};
   QTimer * timer_{};
+  int tick_{0};
+
+  // ---- goal pose tab ----
+  QTabWidget * tabs_{};
+  std::array<QSlider *, 6> goal_sliders_{};
+  std::array<QDoubleSpinBox *, 6> goal_spins_{};
+  QSlider * speed_slider_{};
+  QSpinBox * speed_spin_{};
+  QPushButton * execute_btn_{};
+  QPushButton * copy_btn_{};
+  QPushButton * zero_btn_{};
+  QLabel * goal_hint_label_{};
 };
 
 }  // namespace piper_rviz_plugins

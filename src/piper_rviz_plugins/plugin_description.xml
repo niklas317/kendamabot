@@ -1,0 +1,7 @@
+<library path="piper_rviz_plugins">
+  <class name="piper_rviz_plugins/StepResponsePanel"
+         type="piper_rviz_plugins::StepResponsePanel"
+         base_class_type="rviz_common::Panel">
+    <description>Run Piper step-response tests in simulation (MuJoCo) or on the real arm.</description>
+  </class>
+</library>
